@@ -326,4 +326,182 @@ describe('IdentityReviewsView — cola unificada (Stitch 05)', () => {
         expect(empty.text()).not.toMatch(/ambiguous identities/i)
         expect(wrapper.find('[data-testid="reviews-queue-partial"]').exists()).toBe(true)
     })
+
+    it('virtualizes 2,000 identity reviews and 2,000 queue items while keeping full badge and tab counts', async () => {
+        const manyIdentities = Array.from({ length: 2000 }, (_, i) =>
+            review({
+                id: i + 1,
+                incoming_title: `Track ${i + 1}`,
+                service_track_id: `qobuz-item-${i + 1}`,
+            }),
+        )
+        const manyConflicts = Array.from({ length: 2000 }, (_, i) => ({
+            ...conflict,
+            id: i + 1,
+            playlist_id: i + 100,
+            playlist_name: `Playlist ${i + 1}`,
+        }))
+        backend({
+            list_track_identity_reviews: () => manyIdentities,
+            list_playlist_conflict_reviews: () => manyConflicts,
+            list_metadata_reviews: () => [],
+        })
+
+        const wrapper = await mountView()
+
+        const identityRows = wrapper.findAll('[data-testid^="identity-review-item-"]')
+        expect(identityRows.length).toBeGreaterThan(0)
+        expect(identityRows.length).toBeLessThan(60)
+
+        const queueRows = wrapper.findAll('[data-testid="reviews-queue-item"]')
+        expect(queueRows.length).toBeGreaterThan(0)
+        expect(queueRows.length).toBeLessThan(60)
+
+        expect(wrapper.get('[data-testid="identity-reviews-pending"]').text()).toMatch(/^4000/)
+        expect(wrapper.get('[data-testid="reviews-tab-identity"]').text()).toMatch(/\(2000\)/)
+        expect(wrapper.get('[data-testid="reviews-tab-conflict"]').text()).toMatch(/\(2000\)/)
+        expect(wrapper.get('[data-testid="reviews-tab-all"]').text()).toMatch(/\(4000\)/)
+        wrapper.unmount()
+    })
+
+    it('scoped-reloads only identity reviews on separate/dismissed without showing loading skeleton', async () => {
+        let identityListCalls = 0
+        const callsAfterMount: string[] = []
+        let tracking = false
+        let loadingSeenDuringResolve = false
+
+        mockInvoke((command) => {
+            if (tracking) callsAfterMount.push(command)
+            if (command === 'list_track_identity_reviews') {
+                identityListCalls += 1
+                if (identityListCalls === 1) return [review({ id: 7 }), review({ id: 8, service_track_id: 'q-8' })]
+                if (identityListCalls === 2) return [review({ id: 8, service_track_id: 'q-8' })]
+                return []
+            }
+            if (command === 'resolve_track_identity_review') {
+                return { review_id: 7, status: 'resolved_separate', merged_track_id: null, merge: null }
+            }
+            return null
+        })
+
+        const wrapper = await mountView()
+        tracking = true
+
+        const separatePromise = wrapper.find('[data-testid="identity-resolve-separate"]').trigger('click')
+        if (wrapper.find('[data-testid="identity-reviews-loading"]').exists()) {
+            loadingSeenDuringResolve = true
+        }
+        await separatePromise
+        await flushPromises()
+        await flushPromises()
+
+        expect(loadingSeenDuringResolve).toBe(false)
+        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
+        expect(callsAfterMount).toEqual(['resolve_track_identity_review', 'list_track_identity_reviews'])
+
+        callsAfterMount.length = 0
+        await wrapper.find('[data-testid="identity-resolve-dismissed"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
+        expect(callsAfterMount).toEqual(['resolve_track_identity_review', 'list_track_identity_reviews'])
+        wrapper.unmount()
+    })
+
+    it('scoped-reloads identity reviews and duplicates only on merged without loading skeleton', async () => {
+        let tracking = false
+        const callsAfterMount: string[] = []
+
+        mockInvoke((command) => {
+            if (tracking) callsAfterMount.push(command)
+            if (command === 'list_track_identity_reviews') return [review({ id: 7 })]
+            if (command === 'resolve_track_identity_review') return mergedResult
+            return null
+        })
+
+        const wrapper = await mountView()
+        await wrapper.find('[data-testid="identity-candidate-11"] input').setValue()
+        await wrapper.find('[data-testid="identity-merge"]').trigger('click')
+        tracking = true
+
+        await wrapper.find('[data-testid="identity-confirm-merge"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
+        expect(callsAfterMount).toEqual([
+            'resolve_track_identity_review',
+            'list_track_identity_reviews',
+            'get_track_duplicate_clusters',
+            'get_track_merge_proposals',
+            'get_pending_playlist_duplicates',
+        ])
+        wrapper.unmount()
+    })
+
+    it('dispatches identity reviews, all 7 queue commands, and library signals concurrently on initial load', async () => {
+        const dispatched: string[] = []
+        let resolveIdentity!: (value: unknown) => void
+        const identityPromise = new Promise((resolve) => {
+            resolveIdentity = resolve
+        })
+
+        mockInvoke((command) => {
+            dispatched.push(command)
+            if (command === 'list_track_identity_reviews') return identityPromise
+            return null
+        })
+
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+
+        // All 9 list commands must already have been dispatched while identity reviews is still pending.
+        const expected = [
+            'list_track_identity_reviews',
+            'list_playlist_conflict_reviews',
+            'get_track_duplicate_clusters',
+            'get_track_merge_proposals',
+            'get_pending_playlist_duplicates',
+            'list_metadata_reviews',
+            'list_download_reviews',
+            'list_empty_upc_albums',
+            'list_library_signals',
+        ]
+        for (const cmd of expected) {
+            expect(dispatched.includes(cmd)).toBe(true)
+        }
+
+        resolveIdentity([])
+        await flushPromises()
+        await flushPromises()
+        wrapper.unmount()
+    })
+
+    it('resets virtual scroll position cleanly when switching tabs', async () => {
+        const manyConflicts = Array.from({ length: 200 }, (_, i) => ({
+            ...conflict,
+            id: i + 1,
+            playlist_id: i + 100,
+            playlist_name: `Conflict ${i + 1}`,
+        }))
+        backend({
+            list_track_identity_reviews: () => [],
+            list_playlist_conflict_reviews: () => manyConflicts,
+            list_metadata_reviews: () => [metadata],
+        })
+
+        const wrapper = await mountView()
+        const body = wrapper.get('.page-body').element as HTMLElement
+        body.scrollTop = 3200
+        await wrapper.get('.page-body').trigger('scroll')
+        await flushPromises()
+
+        await wrapper.find('[data-testid="reviews-tab-metadata"]').trigger('click')
+        await flushPromises()
+
+        expect(body.scrollTop).toBe(0)
+        expect(wrapper.findAll('[data-testid="reviews-queue-item"]')).toHaveLength(1)
+        wrapper.unmount()
+    })
 })

@@ -55,6 +55,8 @@ import {
 } from '@/api/emptyUpcAlbums'
 import { TauriError } from '@/api/tauri'
 import { useTablist } from '@/composables/useTablist'
+import { useVirtualWindow } from '@/composables/useVirtualWindow'
+import { filterUncoveredProposals } from '@/utils/reviewDeduplication'
 
 defineOptions({ name: 'IdentityReviewsView' })
 
@@ -83,7 +85,16 @@ function kindFromQuery(value: unknown): ReviewKind {
 }
 const kind = ref<ReviewKind>(kindFromQuery(route?.query?.tab))
 watch(() => route?.query?.tab, (tab) => { kind.value = kindFromQuery(tab) })
-const queueItems = ref<QueueItem[]>([])
+const conflictItems = ref<QueueItem[]>([])
+const duplicateItems = ref<QueueItem[]>([])
+const metadataItems = ref<QueueItem[]>([])
+const albumItems = ref<QueueItem[]>([])
+const queueItems = computed<QueueItem[]>(() => [
+  ...conflictItems.value,
+  ...duplicateItems.value,
+  ...metadataItems.value,
+  ...albumItems.value,
+])
 const identityFailed = ref(false)
 const queueSources = ref({ conflict: true, duplicate: true, metadata: true, download: true, album: true })
 // La cola de álbumes puede tener miles de filas: se pide por páginas.
@@ -117,14 +128,13 @@ const CONFLICT_LABEL: Record<string, string> = {
   name: 'Name differs',
   description: 'Description differs',
 }
-const countOf = (k: QueueItem['kind']): number => queueItems.value.filter(i => i.kind === k).length
 const tabs = computed(() => [
   { id: 'all' as const, label: 'All', count: totalPending.value },
   { id: 'identity' as const, label: 'Identities', count: reviews.value.length },
   { id: 'download' as const, label: 'Downloads', count: downloadReviews.value.length },
-  { id: 'conflict' as const, label: 'Playlist conflicts', count: countOf('conflict') },
-  { id: 'duplicate' as const, label: 'Duplicates', count: countOf('duplicate') },
-  { id: 'metadata' as const, label: 'Metadata', count: countOf('metadata') },
+  { id: 'conflict' as const, label: 'Playlist conflicts', count: conflictItems.value.length },
+  { id: 'duplicate' as const, label: 'Duplicates', count: duplicateItems.value.length },
+  { id: 'metadata' as const, label: 'Metadata', count: metadataItems.value.length },
   { id: 'album' as const, label: 'Albums', count: albumTotal.value },
   { id: 'quality' as const, label: 'Quality', count: signalTotal.value },
 ])
@@ -138,9 +148,16 @@ const reviewTabs = useTablist<ReviewKind>({
 const showSignals = computed(() => (kind.value === 'all' || kind.value === 'quality') && signals.value.length > 0)
 const showIdentity = computed(() => (kind.value === 'all' || kind.value === 'identity') && reviews.value.length > 0)
 const showDownloads = computed(() => (kind.value === 'all' || kind.value === 'download') && downloadReviews.value.length > 0)
-const visibleQueue = computed(() =>
-  kind.value === 'all' ? queueItems.value : queueItems.value.filter(i => i.kind === kind.value),
-)
+const visibleQueue = computed<QueueItem[]>(() => {
+  switch (kind.value) {
+    case 'all': return queueItems.value
+    case 'conflict': return conflictItems.value
+    case 'duplicate': return duplicateItems.value
+    case 'metadata': return metadataItems.value
+    case 'album': return albumItems.value
+    default: return []
+  }
+})
 const partial = computed(
   () => identityFailed.value || signalsFailed.value || !queueSources.value.conflict || !queueSources.value.duplicate || !queueSources.value.metadata || !queueSources.value.download || !queueSources.value.album,
 )
@@ -168,8 +185,117 @@ const nothingVisible = computed(
 )
 const totalPending = computed(
   () => reviews.value.length + downloadReviews.value.length + signalTotal.value + albumTotal.value
-    + queueItems.value.filter(i => i.kind !== 'album').length,
+    + conflictItems.value.length + duplicateItems.value.length + metadataItems.value.length,
 )
+
+// Virtualization for all review lists in the view.
+const VIRTUAL_OVERSCAN = 6
+const IDENTITY_ROW_HEIGHT = 96
+const QUEUE_ROW_HEIGHT = 64
+const DECIDED_ALBUM_ROW_HEIGHT = 64
+const SIGNAL_ROW_HEIGHT = 64
+
+const pageBodyRef = ref<HTMLElement | null>(null)
+const queueSectionRef = ref<HTMLElement | null>(null)
+const decidedSectionRef = ref<HTMLElement | null>(null)
+const signalsSectionRef = ref<HTMLElement | null>(null)
+const downloadPanelRef = ref<{ handleScroll: (event: Event) => void; reset: () => void } | null>(null)
+
+function offsetWithinPageBody(el: HTMLElement | null): number {
+  const body = pageBodyRef.value
+  if (!el) return 0
+  if (!body) return el.offsetTop
+  let offset = 0
+  let node: HTMLElement | null = el
+  while (node && node !== body) {
+    offset += node.offsetTop
+    node = node.offsetParent as HTMLElement | null
+  }
+  return node === body ? offset : el.offsetTop
+}
+
+const {
+  containerRef: identityListRef,
+  totalHeight: identityTotalHeight,
+  offsetY: identityOffsetY,
+  visibleItems: visibleReviews,
+  handleScroll: handleIdentityScroll,
+  reset: resetIdentityScroll,
+} = useVirtualWindow(reviews, {
+  rowHeight: IDENTITY_ROW_HEIGHT,
+  overscan: VIRTUAL_OVERSCAN,
+  initialViewportHeight: 600,
+})
+
+const {
+  containerRef: queueContainerRef,
+  totalHeight: queueTotalHeight,
+  offsetY: queueOffsetY,
+  visibleItems: visibleQueueItems,
+  handleScroll: handleQueueScroll,
+  reset: resetQueueScroll,
+} = useVirtualWindow(visibleQueue, {
+  rowHeight: QUEUE_ROW_HEIGHT,
+  overscan: VIRTUAL_OVERSCAN,
+  initialViewportHeight: 600,
+  listOffset: () => offsetWithinPageBody(queueSectionRef.value),
+})
+
+const {
+  containerRef: decidedContainerRef,
+  totalHeight: decidedTotalHeight,
+  offsetY: decidedOffsetY,
+  visibleItems: visibleDecidedAlbums,
+  handleScroll: handleDecidedScroll,
+  reset: resetDecidedScroll,
+} = useVirtualWindow(decidedAlbums, {
+  rowHeight: DECIDED_ALBUM_ROW_HEIGHT,
+  overscan: VIRTUAL_OVERSCAN,
+  initialViewportHeight: 600,
+  listOffset: () => offsetWithinPageBody(decidedSectionRef.value),
+})
+
+const {
+  containerRef: signalsContainerRef,
+  totalHeight: signalsTotalHeight,
+  offsetY: signalsOffsetY,
+  visibleItems: visibleSignals,
+  handleScroll: handleSignalsScroll,
+  reset: resetSignalsScroll,
+} = useVirtualWindow(signals, {
+  rowHeight: SIGNAL_ROW_HEIGHT,
+  overscan: VIRTUAL_OVERSCAN,
+  initialViewportHeight: 600,
+  listOffset: () => offsetWithinPageBody(signalsSectionRef.value),
+})
+
+watch(
+  pageBodyRef,
+  (el) => {
+    queueContainerRef.value = el
+    decidedContainerRef.value = el
+    signalsContainerRef.value = el
+  },
+  { immediate: true },
+)
+
+function handlePageBodyScroll(event: Event): void {
+  if (showDownloads.value) downloadPanelRef.value?.handleScroll(event)
+  if (visibleQueue.value.length > 0) handleQueueScroll(event)
+  if (kind.value === 'album' && showDecided.value && decidedAlbums.value.length > 0) {
+    handleDecidedScroll(event)
+  }
+  if (showSignals.value) handleSignalsScroll(event)
+}
+
+watch(kind, () => {
+  resetIdentityScroll()
+  resetQueueScroll()
+  resetDecidedScroll()
+  resetSignalsScroll()
+  downloadPanelRef.value?.reset()
+  if (pageBodyRef.value) pageBodyRef.value.scrollTop = 0
+})
 
 function openQueueItem(item: QueueItem): void {
   void router.push(item.to)
@@ -209,7 +335,7 @@ async function runAlbumAction(action: () => Promise<void>, message: string): Pro
     resolutionError.value = errorMessage(cause)
   } finally {
     linkingAlbumId.value = null
-    await loadQueue()
+    await loadAlbums()
     resolving.value = false
   }
 }
@@ -245,21 +371,34 @@ function undoAlbum(row: EmptyUpcAlbum): Promise<void> | void {
 
 async function toggleDecided(): Promise<void> {
   showDecided.value = !showDecided.value
-  await loadQueue()
+  await loadAlbums()
 }
 
 async function showMoreAlbums(): Promise<void> {
   albumLimit.value += ALBUM_PAGE
-  await loadQueue()
+  await loadAlbums()
 }
 
+/** Solo la petición más reciente escribe por fuente: una respuesta atrasada se descarta. */
+let loadRequest = 0
+let identityRequest = 0
+let conflictRequest = 0
+let duplicateRequest = 0
+let metadataRequest = 0
+let downloadRequest = 0
+let albumRequest = 0
+let signalsRequest = 0
+
 async function loadSignals(): Promise<void> {
+  const request = ++signalsRequest
   try {
     const result = await listLibrarySignals()
+    if (request !== signalsRequest) return
     signals.value = result.signals
     signalTotal.value = result.total
     signalsFailed.value = false
   } catch {
+    if (request !== signalsRequest) return
     signals.value = []
     signalTotal.value = 0
     signalsFailed.value = true
@@ -307,40 +446,32 @@ async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<voi
   }
 }
 
-/** Solo la petición más reciente escribe: una respuesta atrasada se descarta. */
-let queueRequest = 0
-
-/** Cada fuente falla por separado: una caída no esconde las demás colas. */
-async function loadQueue(): Promise<void> {
-  const request = ++queueRequest
-  const [conflicts, duplicates, proposals, playlistPairs, metadata, downloads, albums] = await Promise.allSettled([
-    listPlaylistConflictReviews(),
-    getTrackDuplicateClusters(),
-    getTrackMergeProposals(),
-    getPendingPlaylistDuplicates(),
-    listMetadataReviews('pending'),
-    listDownloadReviews(),
-    listEmptyUpcAlbums(showDecided.value, albumLimit.value),
-  ])
-  if (request !== queueRequest) return
-  const items: QueueItem[] = []
-  queueSources.value = {
-    conflict: conflicts.status === 'fulfilled',
-    duplicate: duplicates.status === 'fulfilled' && proposals.status === 'fulfilled' && playlistPairs.status === 'fulfilled',
-    metadata: metadata.status === 'fulfilled',
-    download: downloads.status === 'fulfilled',
-    album: albums.status === 'fulfilled',
+async function loadIdentity(): Promise<unknown | null> {
+  const request = ++identityRequest
+  try {
+    const result = await getPendingTrackIdentityReviews()
+    if (request !== identityRequest) return null
+    reviews.value = result
+    identityFailed.value = false
+    reconcileSelection()
+    return null
+  } catch (cause) {
+    if (request !== identityRequest) return null
+    reviews.value = []
+    identityFailed.value = true
+    reconcileSelection()
+    return cause
   }
-  const albumList = albums.status === 'fulfilled' ? albums.value : null
-  albumTotal.value = albumList?.totalPending ?? 0
-  albumShown.value = albumList?.albums.length ?? 0
-  decidedCount.value = albumList?.decidedCount ?? 0
-  decidedAlbums.value = albumList?.decided ?? []
-  downloadReviews.value = downloads.status === 'fulfilled' ? downloads.value : []
-  if (conflicts.status === 'fulfilled') {
-    for (const c of conflicts.value) {
+}
+
+async function loadConflicts(): Promise<void> {
+  const request = ++conflictRequest
+  try {
+    const list = await listPlaylistConflictReviews()
+    if (request !== conflictRequest) return
+    conflictItems.value = list.map((c) => {
       const label = CONFLICT_LABEL[c.conflict_kind] ?? c.conflict_kind
-      items.push({
+      return {
         key: `conflict-${c.id}`,
         kind: 'conflict',
         title: c.playlist_name,
@@ -348,9 +479,25 @@ async function loadQueue(): Promise<void> {
         to: { name: 'Playlists', query: { playlist: String(c.playlist_id), conflicts: '1', conflict: String(c.id) } },
         actionLabel: 'Resolve in Playlists',
         badge: 'Playlist conflict',
-      })
-    }
+      }
+    })
+    queueSources.value = { ...queueSources.value, conflict: true }
+  } catch {
+    if (request !== conflictRequest) return
+    conflictItems.value = []
+    queueSources.value = { ...queueSources.value, conflict: false }
   }
+}
+
+async function loadDuplicates(): Promise<void> {
+  const request = ++duplicateRequest
+  const [duplicates, proposals, playlistPairs] = await Promise.allSettled([
+    getTrackDuplicateClusters(),
+    getTrackMergeProposals(),
+    getPendingPlaylistDuplicates(),
+  ])
+  if (request !== duplicateRequest) return
+  const items: QueueItem[] = []
   if (duplicates.status === 'fulfilled') {
     for (const d of duplicates.value) {
       const first = d.tracks[0]
@@ -367,11 +514,11 @@ async function loadQueue(): Promise<void> {
   }
   if (proposals.status === 'fulfilled') {
     // A pair already listed as a cluster is one decision, not two.
-    const clustered = duplicates.status === 'fulfilled'
-      ? duplicates.value.map(d => new Set(d.tracks.map(t => t.id)))
-      : []
-    for (const p of proposals.value) {
-      if (clustered.some(ids => [p.keep, ...p.merge].every(t => ids.has(t.id)))) continue
+    const uncovered = filterUncoveredProposals(
+      proposals.value,
+      duplicates.status === 'fulfilled' ? duplicates.value : [],
+    )
+    for (const p of uncovered) {
       items.push({
         key: `proposal-${p.rule}-${p.keep.id}`,
         kind: 'duplicate',
@@ -400,10 +547,21 @@ async function loadQueue(): Promise<void> {
       })
     }
   }
-  if (metadata.status === 'fulfilled') {
-    for (const m of metadata.value) {
+  duplicateItems.value = items
+  queueSources.value = {
+    ...queueSources.value,
+    duplicate: duplicates.status === 'fulfilled' && proposals.status === 'fulfilled' && playlistPairs.status === 'fulfilled',
+  }
+}
+
+async function loadMetadata(): Promise<void> {
+  const request = ++metadataRequest
+  try {
+    const list = await listMetadataReviews('pending')
+    if (request !== metadataRequest) return
+    metadataItems.value = list.map((m) => {
       const track = [m.track_title ?? `track #${m.track_id}`, m.track_artist].filter(Boolean).join(' — ')
-      items.push({
+      return {
         key: `metadata-${m.id}`,
         kind: 'metadata',
         title: `${m.field} · ${track}`,
@@ -411,11 +569,40 @@ async function loadQueue(): Promise<void> {
         to: { name: 'Metadata', query: { reviews: 'pending', review: String(m.id) } },
         actionLabel: 'Resolve in Metadata',
         badge: 'Metadata',
-      })
-    }
+      }
+    })
+    queueSources.value = { ...queueSources.value, metadata: true }
+  } catch {
+    if (request !== metadataRequest) return
+    metadataItems.value = []
+    queueSources.value = { ...queueSources.value, metadata: false }
   }
-  for (const row of albumList?.albums ?? []) {
-    items.push({
+}
+
+async function loadDownloads(): Promise<void> {
+  const request = ++downloadRequest
+  try {
+    const list = await listDownloadReviews()
+    if (request !== downloadRequest) return
+    downloadReviews.value = list
+    queueSources.value = { ...queueSources.value, download: true }
+  } catch {
+    if (request !== downloadRequest) return
+    downloadReviews.value = []
+    queueSources.value = { ...queueSources.value, download: false }
+  }
+}
+
+async function loadAlbums(): Promise<void> {
+  const request = ++albumRequest
+  try {
+    const albumList = await listEmptyUpcAlbums(showDecided.value, albumLimit.value)
+    if (request !== albumRequest) return
+    albumTotal.value = albumList.totalPending
+    albumShown.value = albumList.albums.length
+    decidedCount.value = albumList.decidedCount
+    decidedAlbums.value = albumList.decided
+    albumItems.value = albumList.albums.map((row) => ({
       key: `album-${row.album.id}`,
       kind: 'album',
       title: row.album.title,
@@ -424,9 +611,28 @@ async function loadQueue(): Promise<void> {
       actionLabel: 'Open album',
       badge: 'Empty album',
       album: row,
-    })
+    }))
+    queueSources.value = { ...queueSources.value, album: true }
+  } catch {
+    if (request !== albumRequest) return
+    albumTotal.value = 0
+    albumShown.value = 0
+    decidedCount.value = 0
+    decidedAlbums.value = []
+    albumItems.value = []
+    queueSources.value = { ...queueSources.value, album: false }
   }
-  queueItems.value = items
+}
+
+/** Cada fuente falla por separado: una caída no esconde las demás colas. */
+async function loadQueue(): Promise<void> {
+  await Promise.all([
+    loadConflicts(),
+    loadDuplicates(),
+    loadMetadata(),
+    loadDownloads(),
+    loadAlbums(),
+  ])
 }
 const loading = ref(true)
 const error = ref<string | null>(null)
@@ -506,29 +712,25 @@ function reconcileSelection(): void {
 }
 
 async function load(): Promise<void> {
+  const request = ++loadRequest
   loading.value = true
   error.value = null
   resolutionError.value = null
   notice.value = null
   try {
-    let identityError: unknown = null
-    try {
-      reviews.value = await getPendingTrackIdentityReviews()
-      reconcileSelection()
-    } catch (cause) {
-      identityError = cause
-      reviews.value = []
-    }
-    // Las demás colas cargan aunque falle la de identidades.
-    await Promise.all([loadQueue(), loadSignals()])
-    identityFailed.value = identityError !== null
+    // Todas las colas cargan en paralelo; un fallo en identidades no bloquea las demás.
+    const [identityError] = await Promise.all([loadIdentity(), loadQueue(), loadSignals()])
+    if (request !== loadRequest) return
     if (identityError !== null && queueItems.value.length === 0 && downloadReviews.value.length === 0 && signals.value.length === 0) {
       error.value = errorMessage(identityError)
     }
   } catch (cause) {
+    if (request !== loadRequest) return
     error.value = errorMessage(cause)
   } finally {
-    loading.value = false
+    if (request === loadRequest) {
+      loading.value = false
+    }
   }
 }
 
@@ -571,7 +773,11 @@ async function applyResolution(resolution: IdentityReviewResolution): Promise<vo
     )
     const message = noticeFor(resolution, result, review, chosenCandidate)
     confirmingMerge.value = false
-    await load()
+    if (resolution === 'merged') {
+      await Promise.all([loadIdentity(), loadDuplicates()])
+    } else {
+      await loadIdentity()
+    }
     notice.value = message
   } catch (cause) {
     resolutionError.value = errorMessage(cause)
@@ -582,7 +788,7 @@ async function applyResolution(resolution: IdentityReviewResolution): Promise<vo
 
 async function onDownloadResolved(message: string): Promise<void> {
   resolutionError.value = null
-  await load()
+  await loadDownloads()
   notice.value = message
 }
 
@@ -635,8 +841,10 @@ onMounted(load)
     </div>
 
     <div
+      ref="pageBodyRef"
       v-bind="reviewTabs.getPanelAttrs(kind)"
-      class="page-body flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+      class="page-body relative flex-1 min-h-0 overflow-y-auto custom-scrollbar"
+      @scroll="handlePageBodyScroll"
     >
       <div v-if="resolutionError" data-testid="identity-resolution-error" class="mb-3">
         <ErrorMessage variant="inline" title="The review could not be resolved." :message="resolutionError" />
@@ -682,40 +890,50 @@ onMounted(load)
       <template v-else>
       <div v-if="showIdentity" class="reviews-split min-h-0 fluid-gap items-start">
         <aside
-          class="reviews-split__list max-h-full min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface divide-y divide-line/60"
+          ref="identityListRef"
+          class="reviews-split__list max-h-[70vh] min-h-0 overflow-y-auto custom-scrollbar rounded-xl border border-line bg-surface"
           aria-label="Pending identity reviews"
+          @scroll="handleIdentityScroll"
         >
-          <button
-            v-for="review in reviews"
-            :key="review.id"
-            type="button"
-            :data-testid="`identity-review-item-${review.id}`"
-            :aria-current="review.id === selectedId ? 'true' : undefined"
-            :class="[
-              'w-full text-left px-4 py-(--density-card-pad) transition-colors',
-              review.id === selectedId
-                ? 'bg-accent-soft'
-                : 'hover:bg-elevated'
-            ]"
-            @click="selectReview(review)"
-          >
-            <div class="flex items-start justify-between gap-2">
-              <p class="font-semibold text-sm text-ink truncate">
-                {{ evidence(review.incoming_title) }}
-              </p>
-              <span class="text-label-sm font-mono text-ink-3 shrink-0">
-                #{{ review.id }}
-              </span>
+          <div :style="{ height: identityTotalHeight + 'px', position: 'relative', width: '100%' }">
+            <div
+              class="divide-y divide-line/60"
+              :style="{ transform: `translateY(${identityOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }"
+            >
+              <button
+                v-for="review in visibleReviews"
+                :key="review.id"
+                type="button"
+                :data-testid="`identity-review-item-${review.id}`"
+                :aria-current="review.id === selectedId ? 'true' : undefined"
+                :style="{ minHeight: IDENTITY_ROW_HEIGHT + 'px' }"
+                :class="[
+                  'w-full text-left px-4 py-(--density-card-pad) transition-colors box-border',
+                  review.id === selectedId
+                    ? 'bg-accent-soft'
+                    : 'hover:bg-elevated'
+                ]"
+                @click="selectReview(review)"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <p class="font-semibold text-sm text-ink truncate">
+                    {{ evidence(review.incoming_title) }}
+                  </p>
+                  <span class="text-label-sm font-mono text-ink-3 shrink-0">
+                    #{{ review.id }}
+                  </span>
+                </div>
+                <p class="text-xs text-ink-2 truncate mt-0.5">
+                  {{ evidence(review.incoming_artist) }} · {{ serviceAccountLabel(review) }}
+                </p>
+                <div class="flex items-center gap-2 mt-2">
+                  <AppBadge tone="warn">
+                    {{ review.candidates.length }} local candidate{{ review.candidates.length === 1 ? '' : 's' }}
+                  </AppBadge>
+                </div>
+              </button>
             </div>
-            <p class="text-xs text-ink-2 truncate mt-0.5">
-              {{ evidence(review.incoming_artist) }} · {{ serviceAccountLabel(review) }}
-            </p>
-            <div class="flex items-center gap-2 mt-2">
-              <AppBadge tone="warn">
-                {{ review.candidates.length }} local candidate{{ review.candidates.length === 1 ? '' : 's' }}
-              </AppBadge>
-            </div>
-          </button>
+          </div>
         </aside>
 
         <section
@@ -907,65 +1125,76 @@ onMounted(load)
 
       <DownloadReviewsPanel
         v-if="showDownloads"
+        ref="downloadPanelRef"
         :class="showIdentity ? 'mt-4' : ''"
         :reviews="downloadReviews"
+        :scroll-container="pageBodyRef"
         @resolved="onDownloadResolved"
         @failed="onDownloadFailed"
       />
 
       <section
         v-if="visibleQueue.length > 0"
-        class="mt-4 rounded-xl border border-line bg-surface divide-y divide-line/60"
+        ref="queueSectionRef"
+        class="mt-4 rounded-xl border border-line bg-surface"
         aria-label="Other pending reviews"
         data-testid="reviews-queue"
       >
-        <div
-          v-for="item in visibleQueue"
-          :key="item.key"
-          class="flex items-center gap-3 px-4 py-3"
-          data-testid="reviews-queue-item"
-          :data-kind="item.kind"
-        >
-          <AppBadge tone="warn">{{ item.badge }}</AppBadge>
-          <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
-            <p class="text-xs text-ink-2 truncate">{{ item.detail }}</p>
+        <div :style="{ height: queueTotalHeight + 'px', position: 'relative', width: '100%' }">
+          <div
+            class="divide-y divide-line/60"
+            :style="{ transform: `translateY(${queueOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }"
+          >
+            <div
+              v-for="item in visibleQueueItems"
+              :key="item.key"
+              :style="{ minHeight: QUEUE_ROW_HEIGHT + 'px' }"
+              class="flex items-center gap-3 px-4 py-3 box-border"
+              data-testid="reviews-queue-item"
+              :data-kind="item.kind"
+            >
+              <AppBadge tone="warn">{{ item.badge }}</AppBadge>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-ink truncate">{{ item.title }}</p>
+                <p class="text-xs text-ink-2 truncate">{{ item.detail }}</p>
+              </div>
+              <template v-if="item.album">
+                <button
+                  v-if="item.album.class === 'linkable'"
+                  type="button"
+                  class="btn btn--compact"
+                  :class="linkingAlbumId === item.album.album.id ? 'btn--primary' : 'btn--secondary'"
+                  :data-testid="`reviews-album-link-${item.album.album.id}`"
+                  :data-confirming="linkingAlbumId === item.album.album.id"
+                  :disabled="resolving"
+                  @click="linkAlbum(item.album)"
+                >
+                  {{ linkingAlbumId === item.album.album.id ? 'Confirm link' : 'Link to twin' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--compact btn--secondary"
+                  :data-testid="`reviews-album-keep-${item.album.album.id}`"
+                  :disabled="resolving"
+                  @click="decideAlbum(item.album, 'kept')"
+                >
+                  Keep
+                </button>
+                <button
+                  type="button"
+                  class="btn btn--compact btn--ghost"
+                  :data-testid="`reviews-album-dismiss-${item.album.album.id}`"
+                  :disabled="resolving"
+                  @click="decideAlbum(item.album, 'dismissed')"
+                >
+                  Dismiss
+                </button>
+              </template>
+              <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
+                {{ item.actionLabel }}
+              </button>
+            </div>
           </div>
-          <template v-if="item.album">
-            <button
-              v-if="item.album.class === 'linkable'"
-              type="button"
-              class="btn btn--compact"
-              :class="linkingAlbumId === item.album.album.id ? 'btn--primary' : 'btn--secondary'"
-              :data-testid="`reviews-album-link-${item.album.album.id}`"
-              :data-confirming="linkingAlbumId === item.album.album.id"
-              :disabled="resolving"
-              @click="linkAlbum(item.album)"
-            >
-              {{ linkingAlbumId === item.album.album.id ? 'Confirm link' : 'Link to twin' }}
-            </button>
-            <button
-              type="button"
-              class="btn btn--compact btn--secondary"
-              :data-testid="`reviews-album-keep-${item.album.album.id}`"
-              :disabled="resolving"
-              @click="decideAlbum(item.album, 'kept')"
-            >
-              Keep
-            </button>
-            <button
-              type="button"
-              class="btn btn--compact btn--ghost"
-              :data-testid="`reviews-album-dismiss-${item.album.album.id}`"
-              :disabled="resolving"
-              @click="decideAlbum(item.album, 'dismissed')"
-            >
-              Dismiss
-            </button>
-          </template>
-          <button type="button" class="btn btn--compact btn--secondary" @click="openQueueItem(item)">
-            {{ item.actionLabel }}
-          </button>
         </div>
       </section>
       <section v-if="showAlbumFooter" class="mt-3 space-y-2" aria-label="Empty albums">
@@ -993,73 +1222,91 @@ onMounted(load)
         </button>
         <div
           v-if="kind === 'album' && showDecided && decidedAlbums.length > 0"
-          class="rounded-xl border border-line bg-surface divide-y divide-line/60"
+          ref="decidedSectionRef"
+          class="rounded-xl border border-line bg-surface"
         >
-          <div
-            v-for="row in decidedAlbums"
-            :key="row.album.id"
-            class="flex items-center gap-3 px-4 py-3"
-            data-testid="reviews-album-decided"
-            :data-decision="row.decision?.decision"
-          >
-            <AppBadge>{{ row.decision?.decision === 'kept' ? 'Kept' : 'Dismissed' }}</AppBadge>
-            <div class="min-w-0 flex-1">
-              <p class="text-sm font-medium text-ink truncate">{{ row.album.title }}</p>
-              <p class="text-xs text-ink-2 truncate">{{ albumDetail(row) }}</p>
-            </div>
-            <button
-              type="button"
-              class="btn btn--compact btn--secondary"
-              :data-testid="`reviews-album-undo-${row.album.id}`"
-              :disabled="resolving"
-              @click="undoAlbum(row)"
+          <div :style="{ height: decidedTotalHeight + 'px', position: 'relative', width: '100%' }">
+            <div
+              class="divide-y divide-line/60"
+              :style="{ transform: `translateY(${decidedOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }"
             >
-              Undo
-            </button>
+              <div
+                v-for="row in visibleDecidedAlbums"
+                :key="row.album.id"
+                :style="{ minHeight: DECIDED_ALBUM_ROW_HEIGHT + 'px' }"
+                class="flex items-center gap-3 px-4 py-3 box-border"
+                data-testid="reviews-album-decided"
+                :data-decision="row.decision?.decision"
+              >
+                <AppBadge>{{ row.decision?.decision === 'kept' ? 'Kept' : 'Dismissed' }}</AppBadge>
+                <div class="min-w-0 flex-1">
+                  <p class="text-sm font-medium text-ink truncate">{{ row.album.title }}</p>
+                  <p class="text-xs text-ink-2 truncate">{{ albumDetail(row) }}</p>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn--compact btn--secondary"
+                  :data-testid="`reviews-album-undo-${row.album.id}`"
+                  :disabled="resolving"
+                  @click="undoAlbum(row)"
+                >
+                  Undo
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
       <section
         v-if="showSignals"
-        class="mt-3 rounded-xl border border-line bg-surface divide-y divide-line/60"
+        ref="signalsSectionRef"
+        class="mt-3 rounded-xl border border-line bg-surface"
         aria-label="Library quality signals"
         data-testid="reviews-signals"
       >
-        <div
-          v-for="signal in signals"
-          :key="`${signal.track_id}-${signal.code}-${signal.evidence}`"
-          class="flex flex-wrap items-center gap-3 px-4 py-3"
-          data-testid="reviews-signal"
-          :data-code="signal.code"
-        >
-          <AppBadge tone="warn">{{ SIGNAL_LABEL[signal.code] ?? signal.code }}</AppBadge>
-          <div class="min-w-0 flex-1">
-            <p class="text-sm font-medium text-ink truncate">{{ signal.title }}</p>
-            <p class="text-xs text-ink-2 truncate">
-              {{ signal.proposed_title ? `New title: ${signal.proposed_title}` : evidence(signal.artist) }}
-            </p>
+        <div :style="{ height: signalsTotalHeight + 'px', position: 'relative', width: '100%' }">
+          <div
+            class="divide-y divide-line/60"
+            :style="{ transform: `translateY(${signalsOffsetY}px)`, position: 'absolute', top: 0, left: 0, right: 0 }"
+          >
+            <div
+              v-for="signal in visibleSignals"
+              :key="`${signal.track_id}-${signal.code}-${signal.evidence}`"
+              :style="{ minHeight: SIGNAL_ROW_HEIGHT + 'px' }"
+              class="flex flex-wrap items-center gap-3 px-4 py-3 box-border"
+              data-testid="reviews-signal"
+              :data-code="signal.code"
+            >
+              <AppBadge tone="warn">{{ SIGNAL_LABEL[signal.code] ?? signal.code }}</AppBadge>
+              <div class="min-w-0 flex-1">
+                <p class="text-sm font-medium text-ink truncate">{{ signal.title }}</p>
+                <p class="text-xs text-ink-2 truncate">
+                  {{ signal.proposed_title ? `New title: ${signal.proposed_title}` : evidence(signal.artist) }}
+                </p>
+              </div>
+              <button
+                v-if="signal.can_accept"
+                type="button"
+                class="btn btn--compact btn--secondary"
+                data-testid="reviews-signal-accept"
+                :disabled="resolving"
+                @click="decideSignal(signal, true)"
+              >
+                {{ signal.proposed_title ? 'Apply title' : 'Mark explicit' }}
+              </button>
+              <button
+                type="button"
+                class="btn btn--compact btn--secondary"
+                data-testid="reviews-signal-dismiss"
+                :disabled="resolving"
+                @click="decideSignal(signal, false)"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
-          <button
-            v-if="signal.can_accept"
-            type="button"
-            class="btn btn--compact btn--secondary"
-            data-testid="reviews-signal-accept"
-            :disabled="resolving"
-            @click="decideSignal(signal, true)"
-          >
-            {{ signal.proposed_title ? 'Apply title' : 'Mark explicit' }}
-          </button>
-          <button
-            type="button"
-            class="btn btn--compact btn--secondary"
-            data-testid="reviews-signal-dismiss"
-            :disabled="resolving"
-            @click="decideSignal(signal, false)"
-          >
-            Dismiss
-          </button>
         </div>
-        <p v-if="signalTotal > signals.length" class="px-4 py-3 text-xs text-ink-2">
+        <p v-if="signalTotal > signals.length" class="border-t border-line/60 px-4 py-3 text-xs text-ink-2">
           Showing {{ signals.length }} of {{ signalTotal }}. Resolve some to see the rest.
         </p>
       </section>

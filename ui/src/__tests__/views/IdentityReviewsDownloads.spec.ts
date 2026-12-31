@@ -131,4 +131,70 @@ describe('Reviews → Downloads (#939)', () => {
         expect(wrapper.find('[data-testid="download-review-missing"]').exists()).toBe(true)
         expect(wrapper.find('[data-testid="download-review-keep"]').attributes('disabled')).toBeDefined()
     })
+
+    it('virtualizes 2,000 download reviews while preserving full tab and header counts', async () => {
+        const many = Array.from({ length: 2000 }, (_, i) =>
+            downloadReview({ id: i + 1, title: `Download ${i + 1}` }),
+        )
+        mockInvoke((command) => (command === 'list_download_reviews' ? many : null))
+        const wrapper = await mountView()
+
+        const rendered = wrapper.findAll('[data-testid="download-review-item"]')
+        expect(rendered.length).toBeGreaterThan(0)
+        expect(rendered.length).toBeLessThan(60)
+        expect(countIn(wrapper, 'reviews-tab-download')).toBe(2000)
+        expect(countIn(wrapper, 'reviews-tab-all')).toBe(2000)
+        expect(countIn(wrapper, 'identity-reviews-pending')).toBe(2000)
+        wrapper.unmount()
+    })
+
+    it('adjusts virtual row height when expanding gate verdict or opening reject confirmation', async () => {
+        mockInvoke((command) => (command === 'list_download_reviews' ? [downloadReview({ id: 5 }), downloadReview({ id: 6, title: 'Second' })] : null))
+        const wrapper = await mountView()
+
+        const firstArticle = () => wrapper.findAll('[data-testid="download-review-item"]')[0]
+        const initialHeight = parseInt(firstArticle().attributes('style')?.match(/min-height:\s*(\d+)px/)?.[1] ?? '0', 10)
+        expect(initialHeight).toBeGreaterThan(0)
+
+        const details = firstArticle().get('details')
+        ;(details.element as HTMLDetailsElement).open = true
+        await details.trigger('toggle')
+        await flushPromises()
+
+        const expandedHeight = parseInt(firstArticle().attributes('style')?.match(/min-height:\s*(\d+)px/)?.[1] ?? '0', 10)
+        expect(expandedHeight).toBeGreaterThan(initialHeight)
+
+        await firstArticle().get('[data-testid="download-review-reject"]').trigger('click')
+        await flushPromises()
+
+        const confirmingHeight = parseInt(firstArticle().attributes('style')?.match(/min-height:\s*(\d+)px/)?.[1] ?? '0', 10)
+        expect(confirmingHeight).toBeGreaterThan(expandedHeight)
+        wrapper.unmount()
+    })
+
+    it('scoped-reloads only list_download_reviews when resolving a download review', async () => {
+        let tracking = false
+        const callsAfterMount: string[] = []
+        let listCalls = 0
+        mockInvoke((command) => {
+            if (tracking) callsAfterMount.push(command)
+            if (command === 'list_download_reviews') {
+                listCalls += 1
+                return listCalls === 1 ? [downloadReview()] : []
+            }
+            if (command === 'resolve_download_review') return null
+            return null
+        })
+
+        const wrapper = await mountView()
+        tracking = true
+
+        await wrapper.find('[data-testid="download-review-keep"]').trigger('click')
+        await flushPromises()
+        await flushPromises()
+
+        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
+        expect(callsAfterMount).toEqual(['resolve_download_review', 'list_download_reviews'])
+        wrapper.unmount()
+    })
 })
