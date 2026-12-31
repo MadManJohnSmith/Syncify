@@ -5,8 +5,8 @@
 // `recommendedTypeChecked`); las reglas JS/TS sin violaciones previas corren
 // en `error` y la unica con deuda historica en `warn` bajo el ratchet bidireccional
 // por regla `RULE_WARNING_FLOORS` de `ui/scripts/eslint-ratchet.mjs`
-// (`@typescript-eslint/no-explicit-any: 375`;
-// 375 avisos JS/TS; 0 sleeps).
+// (`@typescript-eslint/no-explicit-any: 373`;
+// 373 avisos JS/TS; 0 sleeps).
 import js from '@eslint/js'
 import pluginVue from 'eslint-plugin-vue'
 import tseslint from 'typescript-eslint'
@@ -66,8 +66,8 @@ export default [
     // `eslint-plugin-vue` corren en `error`. Al limpiar deuda, bajar el suelo de
     // la regla correspondiente en `RULE_WARNING_FLOORS` y promoverla a `error`
     // cuando llegue a 0.
-    // Baseline (375 JS/TS):
-    //   @typescript-eslint/no-explicit-any (375).
+    // Baseline (373 JS/TS):
+    //   @typescript-eslint/no-explicit-any (373).
     rules: {
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': [

@@ -3404,8 +3404,12 @@ async function saveServicePreferences() {
 const showScanDialog = ref(false)
 // F-01/F-02: when the local scan finishes, the library is reloaded so newly
 // added tracks appear without restarting the app.
-async function handleLocalSyncCompleted(report: { directory?: string; imported: number; errors: string[] }) {
+async function handleLocalSyncCompleted(report: { directory?: string; imported: number; errors: string[]; cancelled?: boolean }) {
   if (report.directory) await rememberLibraryPath(report.directory)
+  if (report.cancelled) {
+    toast.info('Local library sync cancelled', report.imported > 0 ? `${report.imported} tracks imported before cancelling.` : undefined)
+    return
+  }
   if (report.errors.length > 0) {
     toast.error(report.errors[0])
     return

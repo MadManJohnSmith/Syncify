@@ -339,6 +339,8 @@ async fn test_ungranted_arbitrary_paths_rejected_across_all_three_commands() {
         identity_duplicates_cache:
             syncify_tauri_lib::services::identity_duplicates::IdentityDuplicatesCache::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     app.manage(DialogGrantState::default());
     let app_state = app.state::<AppState>();

@@ -112,6 +112,8 @@ async fn setup_test_context() -> (tauri::App<tauri::test::MockRuntime>, SqlitePo
         concurrency_manager: Arc::new(syncify_tauri_lib::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     };
     app.manage(state);
     app.manage(DialogGrantState::default());

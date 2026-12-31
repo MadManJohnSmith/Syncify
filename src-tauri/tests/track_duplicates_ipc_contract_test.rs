@@ -42,6 +42,8 @@ fn app_state(pool: SqlitePool) -> AppState {
         concurrency_manager: Arc::new(ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     }
 }
 

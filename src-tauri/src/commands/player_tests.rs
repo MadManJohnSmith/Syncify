@@ -192,6 +192,8 @@ fn mock_player_app_with_resolver(
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
     app
 }
@@ -2382,6 +2384,8 @@ async fn controls_do_not_block_during_slow_device_open_in_open_target_once() {
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
 
     let handle = app.handle().clone();
@@ -2527,6 +2531,8 @@ async fn superseded_open_target_discards_prepared_source_without_mutating_active
         concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
         identity_duplicates_cache: Default::default(),
         storage_stats_cache: Default::default(),
+        local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     });
 
     let handle_a = app.handle().clone();
@@ -2643,6 +2649,8 @@ fn single_thread_tokio_heartbeat_not_stalled_during_track_load_and_500_file_cach
             concurrency_manager: Arc::new(crate::services::ConcurrencyManager::new()),
             identity_duplicates_cache: Default::default(),
             storage_stats_cache: Default::default(),
+            local_sync_cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            local_sync_running: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         });
 
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));

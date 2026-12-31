@@ -511,6 +511,7 @@ export function useGlobalTasks() {
         }
 
         if (task.type === 'sync') {
+            if (id === 'sync-local') return false
             const service = id.slice('sync-'.length)
             startSyncTask(service, undefined, task.accountId)
             try {
