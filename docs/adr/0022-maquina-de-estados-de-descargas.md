@@ -4,6 +4,15 @@
 **Origen:** parte P4 del informe de arquitectura, cerrada en ronda de grilling.
 **Spec:** PR de P4 (rama `p4/download-job-state`). **Tickets:** ninguno.
 
+> **Nota de estado:** En producción las transiciones de la cola se aplican
+> directamente mediante `UPDATE ... WHERE` condicionales en `src-tauri`, y
+> `crates/syncify-core-domain/src/job_state.rs` conserva únicamente la
+> programación de reintentos (`JobState`, `RetryVerdict`,
+> `MAX_AUTOMATIC_ATTEMPTS` y `JobState::retry_verdict_within`). Los tipos y
+> helpers de máquina de estados sin consumidores en producción (`JobEvent`,
+> `IllegalTransition`, `transition`, `can_claim`, `is_finished`, `as_db_str`,
+> `from_db_str`, `retry_verdict` y `retry_verdict_jittered`) fueron retirados.
+
 ## Contexto
 
 El estado de un job de descarga no es un tipo: es `download_queue.status`, una columna
