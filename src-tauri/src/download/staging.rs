@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 /// Directorio de staging dentro de la raíz de la biblioteca.
@@ -28,8 +28,8 @@ const LEGACY_MIN_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// arranque corre a la vez que el worker y no debe llevarse una descarga en
 /// curso.
 fn live_dirs() -> &'static Mutex<HashSet<PathBuf>> {
-    static LIVE: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(HashSet::new()))
+    static LIVE: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+    &LIVE
 }
 
 /// ¿Está `canonical_path` dentro de un staging que este proceso sigue usando?

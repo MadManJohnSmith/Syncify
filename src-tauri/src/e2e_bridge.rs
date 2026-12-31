@@ -290,19 +290,19 @@ mod portable {
     use serde_json::Value;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{LazyLock, Mutex, OnceLock};
     use std::time::Duration;
     use tauri::{Listener, Manager};
     use tokio::sync::oneshot;
 
     type Pending = Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>;
 
-    static PENDING: OnceLock<Pending> = OnceLock::new();
+    static PENDING: LazyLock<Pending> = LazyLock::new(|| Mutex::new(HashMap::new()));
     static LISTENING: OnceLock<()> = OnceLock::new();
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
     fn pending() -> &'static Pending {
-        PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+        &PENDING
     }
 
     fn ensure_listener(app: &tauri::AppHandle) {

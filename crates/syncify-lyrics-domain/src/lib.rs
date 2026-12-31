@@ -362,14 +362,13 @@ pub fn detect_sync_type(
 /// Clean timestamps from LRC string for UNSYNCEDLYRICS without altering text.
 /// A timed `…` line marks an instrumental pause: without its time it says nothing.
 pub fn strip_lrc_timestamps(lrc: &str) -> String {
-    static LRC_TIMESTAMP_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let re = LRC_TIMESTAMP_RE.get_or_init(|| {
+    static LRC_TIMESTAMP_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"\[\d{2}:\d{2}\.\d{2,3}\]|<\d{2}:\d{2}\.\d{2,3}>")
             .expect("LRC timestamp regex must compile")
     });
     lrc.lines()
         .filter_map(|line| {
-            let text = re.replace_all(line, "");
+            let text = LRC_TIMESTAMP_RE.replace_all(line, "");
             let clean = text.trim();
             let pause = clean == pauses::INSTRUMENTAL_PAUSE_TEXT && text.len() < line.len();
             (!clean.is_empty() && !pause).then(|| clean.to_string())

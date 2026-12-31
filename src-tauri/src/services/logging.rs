@@ -13,7 +13,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use tauri::Emitter;
 use tracing::field::{Field, Visit};
 use tracing::Level;
@@ -651,8 +651,9 @@ where
 
 /// Global singleton log buffer accessor
 pub fn get_global_log_buffer() -> &'static Arc<LogBuffer> {
-    static BUFFER: OnceLock<Arc<LogBuffer>> = OnceLock::new();
-    BUFFER.get_or_init(|| Arc::new(LogBuffer::new(DEFAULT_BUFFER_CAPACITY)))
+    static BUFFER: LazyLock<Arc<LogBuffer>> =
+        LazyLock::new(|| Arc::new(LogBuffer::new(DEFAULT_BUFFER_CAPACITY)));
+    &BUFFER
 }
 
 /// Query current system logging status for IPC and UI
@@ -743,10 +744,9 @@ impl<W: std::io::Write> std::io::Write for SanitizingWriter<W> {
         if self.pending.is_empty() {
             return self.inner.flush();
         }
-        static ANSI: OnceLock<Regex> = OnceLock::new();
-        let ansi = ANSI.get_or_init(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
+        static ANSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-9;]*m").unwrap());
         let raw = String::from_utf8_lossy(&self.pending);
-        let plain = ansi.replace_all(&raw, "");
+        let plain = ANSI.replace_all(&raw, "");
         let sanitized = sanitize_log_message(&plain);
         if sanitized == plain {
             self.inner.write_all(&self.pending)?;
@@ -885,10 +885,9 @@ pub fn install_panic_hook() {
 /// Redacts sensitive auth credentials and headers while preserving valid JSON structure.
 ///
 /// Shared between `commands::auth::redact_auth_payload` and `sanitize_log_message` so every
-/// auth/error/log sink applies the same `OnceLock`-compiled redaction rules.
+/// auth/error/log sink applies the same `LazyLock`-compiled redaction rules.
 pub fn redact_sensitive_payload(raw: &str) -> String {
-    static SHARED_REDACTION_RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-    let rules = SHARED_REDACTION_RULES.get_or_init(|| {
+    static SHARED_REDACTION_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         let key =
             r"[\w-]*(?:token|secret|password|cookie)[\w-]*|session_id|sp_dc|sp_key|arl|api_key";
         vec![
@@ -962,7 +961,7 @@ pub fn redact_sensitive_payload(raw: &str) -> String {
         ]
     });
 
-    rules
+    SHARED_REDACTION_RULES
         .iter()
         .fold(raw.to_string(), |text, (re, replacement)| {
             re.replace_all(&text, *replacement).into_owned()
@@ -971,8 +970,7 @@ pub fn redact_sensitive_payload(raw: &str) -> String {
 
 /// Sanitizes sensitive secrets such as Bearer tokens, JSON credentials, cookies, and passwords
 pub fn sanitize_log_message(msg: &str) -> String {
-    static LOG_EXTRA_RULES: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
-    let extra_rules = LOG_EXTRA_RULES.get_or_init(|| {
+    static LOG_EXTRA_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         vec![
             // Credentials JSON blocks
             (
@@ -989,21 +987,22 @@ pub fn sanitize_log_message(msg: &str) -> String {
     });
 
     let base = redact_sensitive_payload(msg);
-    extra_rules.iter().fold(base, |text, (re, replacement)| {
-        re.replace_all(&text, *replacement).into_owned()
-    })
+    LOG_EXTRA_RULES
+        .iter()
+        .fold(base, |text, (re, replacement)| {
+            re.replace_all(&text, *replacement).into_owned()
+        })
 }
 
 /// Returns true when a structured log field key names a credential, token, or session cookie.
 fn is_sensitive_log_key(key: &str) -> bool {
-    static SENSITIVE_KEY_REGEX: OnceLock<Regex> = OnceLock::new();
-    let re = SENSITIVE_KEY_REGEX.get_or_init(|| {
+    static SENSITIVE_KEY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)^(?:auth[_-]?token|user[_-]?auth[_-]?token|access[_-]?token|refresh[_-]?token|token|api[_-]?key|client[_-]?secret|password|secret|app[_-]?secret|user[_-]?token|sp[_-]?dc|sp[_-]?key|arl|session[_-]?token|session[_-]?id|cookie|set[_-]?cookie|authorization|credentials[_-]?json)$",
         )
         .unwrap()
     });
-    re.is_match(key.trim())
+    SENSITIVE_KEY_REGEX.is_match(key.trim())
 }
 
 /// Recursively sanitizes structured JSON log fields: sensitive object keys are redacted

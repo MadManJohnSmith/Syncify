@@ -919,8 +919,9 @@ impl<C: Clock, P: SyncProvider, N: NetworkProbe> SchedulerCore<C, P, N> {
 }
 
 fn snapshot_cell() -> &'static Mutex<SchedulerSnapshot> {
-    static SNAPSHOT: std::sync::OnceLock<Mutex<SchedulerSnapshot>> = std::sync::OnceLock::new();
-    SNAPSHOT.get_or_init(|| Mutex::new(SchedulerSnapshot::default()))
+    static SNAPSHOT: std::sync::LazyLock<Mutex<SchedulerSnapshot>> =
+        std::sync::LazyLock::new(|| Mutex::new(SchedulerSnapshot::default()));
+    &SNAPSHOT
 }
 
 fn publish_snapshot(snapshot: SchedulerSnapshot) {

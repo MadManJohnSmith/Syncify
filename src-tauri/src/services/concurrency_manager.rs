@@ -78,9 +78,9 @@ pub fn get_global_concurrency_manager() -> Arc<ConcurrencyManager> {
 /// no tiene una variante por servicio; añadirla sería un cambio de contrato
 /// del crate para una necesidad de orquestación.
 fn service_sync_gates() -> &'static std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>> {
-    static GATES: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-        std::sync::OnceLock::new();
-    GATES.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+    static GATES: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+    &GATES
 }
 
 /// Puerta de serialización por servicio (ADR-0006, decisiones 14 y 31).

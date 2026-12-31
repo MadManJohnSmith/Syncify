@@ -2,7 +2,7 @@
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 /// Case-insensitive search for an ASCII `needle` in `haystack`, returning a
 /// byte offset that is guaranteed to be a char boundary of `haystack` itself.
@@ -800,10 +800,25 @@ pub fn score_tidal_release(track: &TidalTrack, expected_artist: &str) -> i32 {
 
 static FEAT_KEYWORD_PATTERN: &str = r"(?:\bfeaturing\b|\bfeat\b\.?|\bft\b\.?)";
 
-static BRACKET_FEAT_REGEX: OnceLock<Regex> = OnceLock::new();
-static BARE_FEAT_REGEX: OnceLock<Regex> = OnceLock::new();
-static AS_FEATURED_REGEX: OnceLock<Regex> = OnceLock::new();
-static SPLIT_SEPARATORS_REGEX: OnceLock<Regex> = OnceLock::new();
+static BRACKET_FEAT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)[\(\[\{{](?:[^\)\]\}}]*?\b)?{}\s*([^\)\]\}}]+)[\)\]\}}]",
+        FEAT_KEYWORD_PATTERN
+    ))
+    .expect("Valid regex")
+});
+static BARE_FEAT_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?i)(?:^|[\s_]){}\s*([^\-]+?)(?:\s+-\s+.*|$)",
+        FEAT_KEYWORD_PATTERN
+    ))
+    .expect("Valid regex")
+});
+static AS_FEATURED_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bas\s+featured\s+in\b").expect("Valid regex"));
+static SPLIT_SEPARATORS_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s*(?:,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)\s*").expect("Valid regex")
+});
 
 /// Extracts featured collaborating artists from a track title.
 ///
@@ -821,31 +836,13 @@ pub fn extract_featured_artists(title: &str) -> Vec<String> {
         return Vec::new();
     }
 
-    let as_featured = AS_FEATURED_REGEX
-        .get_or_init(|| Regex::new(r"(?i)\bas\s+featured\s+in\b").expect("Valid regex"));
-    if as_featured.is_match(trimmed) {
+    if AS_FEATURED_REGEX.is_match(trimmed) {
         return Vec::new();
     }
 
-    let bracket_re = BRACKET_FEAT_REGEX.get_or_init(|| {
-        Regex::new(&format!(
-            r"(?i)[\(\[\{{](?:[^\)\]\}}]*?\b)?{}\s*([^\)\]\}}]+)[\)\]\}}]",
-            FEAT_KEYWORD_PATTERN
-        ))
-        .expect("Valid regex")
-    });
-
-    let bare_re = BARE_FEAT_REGEX.get_or_init(|| {
-        Regex::new(&format!(
-            r"(?i)(?:^|[\s_]){}\s*([^\-]+?)(?:\s+-\s+.*|$)",
-            FEAT_KEYWORD_PATTERN
-        ))
-        .expect("Valid regex")
-    });
-
-    let raw_capture = if let Some(caps) = bracket_re.captures(trimmed) {
+    let raw_capture = if let Some(caps) = BRACKET_FEAT_REGEX.captures(trimmed) {
         caps.get(1).map(|m| m.as_str())
-    } else if let Some(caps) = bare_re.captures(trimmed) {
+    } else if let Some(caps) = BARE_FEAT_REGEX.captures(trimmed) {
         caps.get(1).map(|m| m.as_str())
     } else {
         None
@@ -866,12 +863,8 @@ pub fn extract_featured_artists(title: &str) -> Vec<String> {
         .replace("Tyler, the Creator", "Tyler__COMMA_SPACE__The Creator")
         .replace("Tyler,THE CREATOR", "Tyler__COMMA_SPACE__The Creator");
 
-    let split_re = SPLIT_SEPARATORS_REGEX.get_or_init(|| {
-        Regex::new(r"(?i)\s*(?:,\s*(?:and\s+)?|\s+and\s+|\s*&\s*)\s*").expect("Valid regex")
-    });
-
     let mut result = Vec::new();
-    for token in split_re.split(&protected) {
+    for token in SPLIT_SEPARATORS_REGEX.split(&protected) {
         let restored = token.replace("__COMMA_SPACE__", ", ");
         let mut cleaned = restored.trim();
 
@@ -920,25 +913,9 @@ pub fn clean_title_and_extract_featured(title: &str) -> (String, Vec<String>) {
         return (trimmed.to_string(), Vec::new());
     }
 
-    let bracket_re = BRACKET_FEAT_REGEX.get_or_init(|| {
-        Regex::new(&format!(
-            r"(?i)[\(\[\{{](?:[^\)\]\}}]*?\b)?{}\s*([^\)\]\}}]+)[\)\]\}}]",
-            FEAT_KEYWORD_PATTERN
-        ))
-        .expect("Valid regex")
-    });
-
-    let bare_re = BARE_FEAT_REGEX.get_or_init(|| {
-        Regex::new(&format!(
-            r"(?i)(?:^|[\s_]){}\s*([^\-]+?)(?:\s+-\s+.*|$)",
-            FEAT_KEYWORD_PATTERN
-        ))
-        .expect("Valid regex")
-    });
-
     let mut cleaned = trimmed.to_string();
 
-    if let Some(caps) = bracket_re.captures(trimmed) {
+    if let Some(caps) = BRACKET_FEAT_REGEX.captures(trimmed) {
         if let Some(mat) = caps.get(0) {
             let start = mat.start();
             let end = mat.end();
@@ -949,7 +926,7 @@ pub fn clean_title_and_extract_featured(title: &str) -> (String, Vec<String>) {
             };
             cleaned = format!("{}{}", &trimmed[..actual_start], &trimmed[end..]);
         }
-    } else if let Some(caps) = bare_re.captures(trimmed) {
+    } else if let Some(caps) = BARE_FEAT_REGEX.captures(trimmed) {
         if let (Some(full_mat), Some(art_mat)) = (caps.get(0), caps.get(1)) {
             let start = full_mat.start();
             let end = art_mat.end();
@@ -1292,19 +1269,17 @@ fn contains_remaster_keyword(s: &str) -> bool {
 }
 
 fn strip_remaster_keywords(s: &str) -> String {
-    static REMASTER_KEYWORD_REGEX: OnceLock<Regex> = OnceLock::new();
-    let re = REMASTER_KEYWORD_REGEX.get_or_init(|| {
+    static REMASTER_KEYWORD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:19\d\d|20\d\d|\d+(?:st|nd|rd|th))?\s*[-–—]?\s*(?:digital(?:ly)?\s+)?(?:remaster(?:ed|ing|s)?|anniversary|deluxe)(?:\s+(?:version|edition|mix))?\s*(?:19\d\d|20\d\d)?\b").unwrap()
     });
-    re.replace_all(s, "").to_string()
+    REMASTER_KEYWORD_REGEX.replace_all(s, "").to_string()
 }
 
 fn clean_bracket_inner(inner: &str) -> String {
-    static INNER_SPLIT_REGEX: OnceLock<Regex> = OnceLock::new();
-    let split_regex =
-        INNER_SPLIT_REGEX.get_or_init(|| Regex::new(r"\s*[/|;]\s*|\s*,\s*|\s+[-–—]\s+").unwrap());
+    static INNER_SPLIT_REGEX: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\s*[/|;]\s*|\s*,\s*|\s+[-–—]\s+").unwrap());
 
-    let parts: Vec<&str> = split_regex.split(inner).collect();
+    let parts: Vec<&str> = INNER_SPLIT_REGEX.split(inner).collect();
     let mut kept_parts: Vec<String> = Vec::new();
 
     for part in parts {
@@ -1381,12 +1356,11 @@ fn process_bracketed_remaster(title: &str) -> String {
 }
 
 fn process_hyphen_remaster(title: &str) -> String {
-    static TRAILING_REMASTER_REGEX: OnceLock<Regex> = OnceLock::new();
-    let re = TRAILING_REMASTER_REGEX.get_or_init(|| {
+    static TRAILING_REMASTER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\s+[-–—]\s+(?:(?:\d{4}\s+)?[-–—]?\s*(?:digital(?:ly)?\s+)?(?:remaster(?:ed|ing|s)?|anniversary|deluxe)(?:\s+(?:version|edition|mix))?(?:\s+\d{4})?)\s*$").unwrap()
     });
 
-    let stripped = re.replace(title, "");
+    let stripped = TRAILING_REMASTER_REGEX.replace(title, "");
     if stripped.len() != title.len() {
         return stripped.trim().to_string();
     }
@@ -1447,8 +1421,11 @@ pub fn strip_redundant_remaster(track_title: &str, album_title: &str) -> String 
     finalize_cleaned_title(&after_hyphen)
 }
 
-static CREDIT_ROLE_REGEX: OnceLock<Regex> = OnceLock::new();
-static CREDIT_COLON_REGEX: OnceLock<Regex> = OnceLock::new();
+static CREDIT_ROLE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)^([^\r\n]+?)[\r\n]+[\t ]*[-–—:]?[\t ]*(.+)$").expect("Valid regex")
+});
+static CREDIT_COLON_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^([A-Za-z0-9 /&_-]+?):\s*(.+)$").expect("Valid regex"));
 
 /// Canonical list of known technical, musical, and production roles / instruments.
 pub const KNOWN_TECHNICAL_ROLES: &[&str] = &[
@@ -1929,20 +1906,14 @@ fn clean_credit_role_helper(raw: &str, default_role: &str) -> String {
 ///
 /// If no role format is found, returns `(sanitize_artist_name(raw), default_role)`.
 pub fn parse_credit_role_and_name(raw: &str, default_role: &str) -> (String, String) {
-    let re = CREDIT_ROLE_REGEX.get_or_init(|| {
-        Regex::new(r"(?s)^([^\r\n]+?)[\r\n]+[\t ]*[-–—:]?[\t ]*(.+)$").expect("Valid regex")
-    });
-    let re_colon = CREDIT_COLON_REGEX
-        .get_or_init(|| Regex::new(r"^([A-Za-z0-9 /&_-]+?):\s*(.+)$").expect("Valid regex"));
-
     let trimmed = raw.trim();
-    if let Some(caps) = re.captures(trimmed) {
+    if let Some(caps) = CREDIT_ROLE_REGEX.captures(trimmed) {
         let raw_role = caps.get(1).map(|m| m.as_str()).unwrap_or(default_role);
         let raw_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         let clean_role = clean_credit_role_helper(raw_role, default_role);
         let clean_name = sanitize_artist_name(raw_name);
         (clean_name, clean_role)
-    } else if let Some(caps) = re_colon.captures(trimmed) {
+    } else if let Some(caps) = CREDIT_COLON_REGEX.captures(trimmed) {
         let raw_role = caps.get(1).map(|m| m.as_str()).unwrap_or(default_role);
         let raw_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
         let clean_role = clean_credit_role_helper(raw_role, default_role);

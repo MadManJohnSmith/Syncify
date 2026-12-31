@@ -11,7 +11,7 @@
 //! documentado en el PR: la emisión vive en worker.rs, carril hermano).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use sqlx::SqlitePool;
@@ -52,8 +52,9 @@ fn snapshot_key(
 }
 
 fn last_emitted() -> &'static Mutex<HashMap<i64, EmitState>> {
-    static LAST: OnceLock<Mutex<HashMap<i64, EmitState>>> = OnceLock::new();
-    LAST.get_or_init(|| Mutex::new(HashMap::new()))
+    static LAST: LazyLock<Mutex<HashMap<i64, EmitState>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &LAST
 }
 
 fn lock_last() -> std::sync::MutexGuard<'static, HashMap<i64, EmitState>> {
@@ -98,8 +99,8 @@ fn force_state(job_id: i64, event: &DownloadJobProgressEvent) {
 /// con `job_id`. Lo rellena el watcher por sondeo (cubre filas encoladas por
 /// cualquier camino) y lo poda al terminar el job o al limpiar el historial.
 fn queue_jobs() -> &'static Mutex<HashMap<i64, i64>> {
-    static REG: OnceLock<Mutex<HashMap<i64, i64>>> = OnceLock::new();
-    REG.get_or_init(|| Mutex::new(HashMap::new()))
+    static REG: LazyLock<Mutex<HashMap<i64, i64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+    &REG
 }
 
 fn lock_registry() -> std::sync::MutexGuard<'static, HashMap<i64, i64>> {
@@ -234,9 +235,8 @@ const SWEEP_INTERVAL: Duration = Duration::from_millis(2000);
 struct WatchClaim(i64);
 
 fn watched_jobs() -> std::sync::MutexGuard<'static, HashSet<i64>> {
-    static WATCHED: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+    static WATCHED: LazyLock<Mutex<HashSet<i64>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
     WATCHED
-        .get_or_init(|| Mutex::new(HashSet::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

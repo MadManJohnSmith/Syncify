@@ -7,7 +7,7 @@ use futures::{FutureExt, StreamExt};
 use reqwest::Client;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use syncify_core_domain::url_guard::{validate_url_syntax, OutboundUrlPolicy};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
@@ -563,13 +563,13 @@ pub fn allow_loopback_covers_for_test() -> LoopbackCoverGuard {
 }
 
 fn shared_cache() -> &'static CoverCache {
-    static STRICT_CACHE: OnceLock<CoverCache> = OnceLock::new();
-    static LOOPBACK_CACHE: OnceLock<CoverCache> = OnceLock::new();
+    static STRICT_CACHE: LazyLock<CoverCache> = LazyLock::new(CoverCache::new);
+    static LOOPBACK_CACHE: LazyLock<CoverCache> =
+        LazyLock::new(|| CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test()));
     if TEST_ALLOW_LOOPBACK_COVERS.load(Ordering::Acquire) > 0 {
-        LOOPBACK_CACHE
-            .get_or_init(|| CoverCache::with_policy(OutboundUrlPolicy::allow_loopback_for_test()))
+        &LOOPBACK_CACHE
     } else {
-        STRICT_CACHE.get_or_init(CoverCache::new)
+        &STRICT_CACHE
     }
 }
 

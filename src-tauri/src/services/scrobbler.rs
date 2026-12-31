@@ -8,7 +8,7 @@
 //! - Pause retries on Last.fm error code 9 or ListenBrainz HTTP 401 until the user re-authenticates.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use syncify_core_domain::metadata::{is_placeholder_artist, is_placeholder_title};
@@ -160,8 +160,8 @@ struct QueuedScrobbleRow {
 }
 
 fn flush_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+    static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    &LOCK
 }
 
 pub fn now_unix_secs() -> i64 {

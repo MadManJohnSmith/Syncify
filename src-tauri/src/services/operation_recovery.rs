@@ -11,7 +11,7 @@
 use sqlx::{Row, SqlitePool};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 #[cfg(any(test, feature = "test-helpers"))]
 use syncify_core_domain::LibraryLayout;
 use syncify_core_domain::{
@@ -38,8 +38,8 @@ const SLOW_STAGING_PURGE_WARN_MS: u64 = 500;
 /// contradictory queue states after an unexpected shutdown, so every entry point
 /// takes this lock before touching state.
 fn reconciliation_lock() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    static LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
+    &LOCK
 }
 
 /// Segundos epoch UTC del arranque del proceso, fijados en la primera
@@ -50,13 +50,13 @@ fn reconciliation_lock() -> &'static tokio::sync::Mutex<()> {
 /// un proceso que ya no existe; una posterior la reclamó este proceso y su
 /// descarga puede estar escribiendo ahora mismo (#650).
 fn process_start_epoch() -> i64 {
-    static START: OnceLock<i64> = OnceLock::new();
-    *START.get_or_init(|| {
+    static START: LazyLock<i64> = LazyLock::new(|| {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs() as i64)
             .unwrap_or(0)
-    })
+    });
+    *START
 }
 
 /// Runs both post-crash download passes (journal reconciliation and
