@@ -57,21 +57,56 @@
 
       <!-- Results Panel -->
       <div class="min-w-0 flex-1">
-        <template v-if="hasSearched">
+        <template v-if="searchState === 'loading'">
+          <div class="mb-4 flex items-center justify-between">
+            <SectionHeading class="font-semibold text-ink">Searching MusicBrainz...</SectionHeading>
+          </div>
+          <SkeletonRows variant="rows" :count="4" label="Searching MusicBrainz..." />
+        </template>
+
+        <ErrorMessage
+          v-else-if="searchState === 'error'"
+          variant="block"
+          title="Could not search MusicBrainz"
+          :message="searchError?.message"
+          :detail="searchError?.detail"
+          retry-label="Retry Search"
+          retry-testid="mb-retry-search"
+          :secondary-label="hasAlbumFilter ? 'Clear Album Filter' : undefined"
+          secondary-testid="mb-clear-album-filter"
+          @retry="search"
+          @secondary="clearAlbumFilterAndSearch"
+        />
+
+        <EmptyState
+          v-else-if="searchState === 'empty'"
+          kind="filtered"
+          :icon="ICONS.library.noResults"
+          title="No matches found"
+          hint="Try adjusting your search terms or removing the album filter to find more results."
+          :secondary-label="hasAlbumFilter ? 'Clear Album Filter' : undefined"
+          @secondary="clearAlbumFilterAndSearch"
+        />
+
+        <template v-else-if="searchState === 'results'">
+          <ErrorMessage
+            v-if="applyError"
+            class="mb-4"
+            variant="card"
+            title="Could not apply match"
+            :message="applyError.message"
+            :detail="applyError.detail"
+            retry-label="Retry Apply"
+            retry-testid="mb-retry-apply"
+            @retry="retryApply"
+          />
+
           <div class="mb-4 flex items-center justify-between">
             <SectionHeading class="font-semibold text-ink">Found {{ results.length }} matches</SectionHeading>
             <span class="text-xs text-ink-2">Sorted by relevance</span>
           </div>
 
-          <EmptyState
-            v-if="results.length === 0"
-            kind="filtered"
-            :icon="ICONS.library.noResults"
-            title="No matches found"
-            hint="Try adjusting your search terms or removing the album filter to find more results."
-          />
-
-          <div v-else class="space-y-3">
+          <div class="space-y-3">
             <div
               v-for="result in results"
               :key="result.recording_id"
@@ -132,12 +167,15 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import BaseModal from '@/components/ui/BaseModal.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
+import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
+import SkeletonRows from '@/components/ui/SkeletonRows.vue'
+import { formatActionError } from '@/composables/useActionError'
 import { ICONS } from '@/design/icons'
 import { metadataApi } from '@/api/metadata'
 import { libraryApi } from '@/api/library'
@@ -159,15 +197,29 @@ interface MatchResult {
   source: string
 }
 
+type SearchState = 'idle' | 'loading' | 'error' | 'empty' | 'results'
+
+interface ActionErrorState {
+  message: string
+  detail?: string
+}
+
+const DEFAULT_SEARCH_ERROR_MESSAGE = 'Could not reach MusicBrainz. Check your connection and try again.'
+const DEFAULT_APPLY_ERROR_MESSAGE = 'The database could not save this MusicBrainz match. Your library was not changed.'
+
 const props = defineProps<Props>()
 const emit = defineEmits(['update:modelValue', 'saved'])
 
 // State
-const isSearching = ref(false)
+const searchState = ref<SearchState>('idle')
+const isSearching = computed(() => searchState.value === 'loading')
 const isApplying = ref(false)
-const hasSearched = ref(false)
 const results = ref<MatchResult[]>([])
 const selectedResult = ref<MatchResult | null>(null)
+const searchError = ref<ActionErrorState | null>(null)
+const applyError = ref<ActionErrorState | null>(null)
+
+let latestSearchRequestId = 0
 
 const searchParams = reactive({
   artist: '',
@@ -175,68 +227,143 @@ const searchParams = reactive({
   album: '',
 })
 
-// Initialize form from track
-watch(() => props.modelValue, (isOpen) => {
-  if (isOpen && props.track) {
-    searchParams.artist = props.track.artist || props.track.artist_name || ''
-    searchParams.title = props.track.title || ''
-    searchParams.album = props.track.album || props.track.album_name || ''
-    results.value = []
-    hasSearched.value = false
-    selectedResult.value = null
-    
-    // Auto-search if we have minimum data
-    if (searchParams.artist && searchParams.title) {
-      search()
+const hasAlbumFilter = computed(() => searchParams.album.trim().length > 0)
+
+function extractRawErrorDetail(error: unknown): string | undefined {
+  if (typeof error === 'string') {
+    const trimmed = error.trim()
+    return trimmed || undefined
+  }
+  if (error instanceof Error) {
+    const raw = (error.stack || error.message || '').trim()
+    return raw || undefined
+  }
+  if (error && typeof error === 'object') {
+    try {
+      const serialized = JSON.stringify(error, null, 2)
+      return serialized && serialized !== '{}' ? serialized : undefined
+    } catch {
+      return String(error)
     }
   }
-})
+  if (typeof error === 'number' || typeof error === 'boolean') {
+    return String(error)
+  }
+  return undefined
+}
+
+function buildErrorState(error: unknown, fallback: string): ActionErrorState {
+  const formatted = formatActionError(error, fallback)
+    .replace(/^(?:match_musicbrainz|apply_musicbrainz_match)\s*(?:failed)?[:-]\s*/i, '')
+    .trim()
+  return {
+    message: formatted || fallback,
+    detail: extractRawErrorDetail(error),
+  }
+}
+
+function resetModalState() {
+  latestSearchRequestId += 1
+  searchState.value = 'idle'
+  results.value = []
+  selectedResult.value = null
+  searchError.value = null
+  applyError.value = null
+}
+
+// Initialize form from track and clear state on close/reopen
+watch(
+  () => props.modelValue,
+  (isOpen) => {
+    resetModalState()
+    if (isOpen && props.track) {
+      searchParams.artist = props.track.artist || props.track.artist_name || ''
+      searchParams.title = props.track.title || ''
+      searchParams.album = props.track.album || props.track.album_name || ''
+
+      // Auto-search if we have minimum data
+      if (searchParams.artist && searchParams.title) {
+        search()
+      }
+    }
+  },
+  { immediate: true },
+)
 
 function close() {
+  resetModalState()
   emit('update:modelValue', false)
 }
 
 async function search() {
-  if (!searchParams.title && !searchParams.artist) return
-  
-  isSearching.value = true
-  hasSearched.value = true
+  if (!searchParams.title.trim() && !searchParams.artist.trim()) return
+
+  const requestId = ++latestSearchRequestId
+  searchState.value = 'loading'
+  searchError.value = null
+  applyError.value = null
+  selectedResult.value = null
   results.value = []
-  
+
   try {
     const matches = await metadataApi.matchMusicBrainz({
       title: searchParams.title,
       artist: searchParams.artist,
-      album: searchParams.album || undefined
+      album: searchParams.album || undefined,
     })
-    
+
+    if (requestId !== latestSearchRequestId) return
+
     // Convert to internal MatchResult type if needed (backend returns compatible struct)
-    results.value = matches as unknown as MatchResult[]
+    const normalized = matches as unknown as MatchResult[]
+    results.value = normalized
+    searchState.value = normalized.length > 0 ? 'results' : 'empty'
   } catch (error) {
+    if (requestId !== latestSearchRequestId) return
+
     console.error('MusicBrainz search failed:', error)
-  } finally {
-    isSearching.value = false
+    searchError.value = buildErrorState(error, DEFAULT_SEARCH_ERROR_MESSAGE)
+    searchState.value = 'error'
   }
 }
 
+function clearAlbumFilterAndSearch() {
+  searchParams.album = ''
+  search()
+}
+
 async function applyMatch(match: MatchResult) {
-  if (!props.track) return
-  
+  if (!props.track || isApplying.value) return
+
   selectedResult.value = match
+  applyError.value = null
   isApplying.value = true
-  
+
   try {
     const trackId = props.track.id
-    await metadataApi.applyMusicBrainzMatch(trackId, match.recording_id)
+    const applied = await metadataApi.applyMusicBrainzMatch(trackId, match.recording_id)
+    if (!applied) {
+      applyError.value = {
+        message: DEFAULT_APPLY_ERROR_MESSAGE,
+        detail: `No library track was updated for track #${trackId} (recording_id: ${match.recording_id}).`,
+      }
+      return
+    }
     // The caller's row has its own shape: hand back the library row, re-read.
     const fresh = await libraryApi.getTrackDetail(trackId).then(d => d.track).catch(() => null)
     if (fresh) emit('saved', fresh as unknown as LibraryTrack)
     emit('update:modelValue', false)
   } catch (error) {
     console.error('Failed to apply MusicBrainz match:', error)
+    applyError.value = buildErrorState(error, DEFAULT_APPLY_ERROR_MESSAGE)
   } finally {
     isApplying.value = false
   }
+}
+
+function retryApply() {
+  if (!selectedResult.value) return
+  applyMatch(selectedResult.value)
 }
 
 function getScoreClass(score: number): string {
