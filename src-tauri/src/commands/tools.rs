@@ -1502,56 +1502,13 @@ pub const MAX_PLAYLIST_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024;
 /// Returns the default set of allowed base directories for reading local playlist files.
 /// Confined to the user's Music/Audio, Downloads, Documents, and app data directories.
 pub fn get_allowed_playlist_read_directories() -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-
-    if let Some(audio) = dirs::audio_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&audio) {
-            bases.push(canon);
-        }
-        bases.push(audio);
-    }
-
-    if let Some(home) = dirs::home_dir() {
-        let music = home.join("Music");
-        if let Ok(canon) = std::fs::canonicalize(&music) {
-            bases.push(canon);
-        }
-        bases.push(music);
-    }
-
-    if let Some(download) = dirs::download_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&download) {
-            bases.push(canon);
-        }
-        bases.push(download);
-    }
-
-    if let Some(doc) = dirs::document_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&doc) {
-            bases.push(canon);
-        }
-        bases.push(doc);
-    }
-
-    if let Some(data_local) = dirs::data_local_dir() {
-        let app_dir = data_local.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    if let Some(data) = dirs::data_dir() {
-        let app_dir = data.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    bases.sort();
-    bases.dedup();
-    bases
+    super::path_confinement::collect_allowed_directories(
+        super::path_confinement::AllowedDirectoryScope {
+            include_audio: true,
+            include_home_music: true,
+            include_desktop: false,
+        },
+    )
 }
 
 /// Returns allowed playlist read directories including configured library roots from the database.
@@ -1594,163 +1551,106 @@ pub fn validate_safe_playlist_read_path_with_bases(
     path: &std::path::Path,
     allowed_bases: &[std::path::PathBuf],
 ) -> Result<std::path::PathBuf, String> {
-    // 1. Must be an absolute path
-    if !path.is_absolute() {
-        return Err("Access denied: the playlist path must be absolute".to_string());
-    }
-
-    // 2. Reject path traversal sequences (.. or ParentDir) with either separator
-    for component in path.components() {
-        if matches!(component, std::path::Component::ParentDir) {
-            return Err("Access denied: the playlist path can't contain '..'".to_string());
-        }
-    }
-    if path
-        .to_string_lossy()
-        .split(['/', '\\'])
-        .any(|segment| segment == "..")
-    {
-        return Err("Access denied: the playlist path can't contain '..'".to_string());
-    }
-
-    // 3. Reject protected system and credential folders
-    if is_protected_system_path(path) {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-
-    // 4. Reject hidden files
-    let file_name = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid playlist file name".to_string())?;
-
-    if file_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be read".to_string());
-    }
-
-    // 5. Strict extension check: .json, .m3u, or .m3u8 (case-insensitive)
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-
-    let ext_str = match &ext {
-        Some(e) => e.as_str(),
-        None => {
-            return Err(
-                "Access denied: the playlist file must be .json, .m3u, or .m3u8".to_string(),
-            );
-        }
+    use super::path_confinement::{
+        validate_safe_read_path_with_policy, AllowedExtensionRule, PathConfinementError,
+        ReadPathPolicy, SymlinkMode,
     };
 
-    if !ALLOWED_PLAYLIST_READ_EXTENSIONS.contains(&ext_str) {
-        return Err(format!(
+    let policy = ReadPathPolicy {
+        allowed_extensions: AllowedExtensionRule::Extensions(ALLOWED_PLAYLIST_READ_EXTENSIONS),
+        max_file_size_bytes: Some(MAX_PLAYLIST_FILE_SIZE_BYTES),
+        symlink_mode: SymlinkMode::FollowAndRecheck,
+        reject_empty: false,
+        reject_unc_prefix: false,
+        reject_hidden_files: true,
+        check_protected_system_paths: true,
+        check_lexical_containment: false,
+        include_raw_bases: true,
+    };
+
+    validate_safe_read_path_with_policy(path, allowed_bases, &policy).map_err(|err| match err {
+        PathConfinementError::EmptyPath
+        | PathConfinementError::DisallowedWindowsPrefix
+        | PathConfinementError::NotAbsolute => {
+            "Access denied: the playlist path must be absolute".to_string()
+        }
+        PathConfinementError::PathTraversal => {
+            "Access denied: the playlist path can't contain '..'".to_string()
+        }
+        PathConfinementError::ProtectedSystemPath { .. } => {
+            "Access denied: this is a protected system folder".to_string()
+        }
+        PathConfinementError::InvalidFileName {
+            canonical: false, ..
+        } => "Access denied: invalid playlist file name".to_string(),
+        PathConfinementError::InvalidFileName {
+            canonical: true, ..
+        } => "Access denied: invalid resolved playlist file name".to_string(),
+        PathConfinementError::HiddenFile { .. } => {
+            "Access denied: hidden or configuration files can't be read".to_string()
+        }
+        PathConfinementError::MissingExtension {
+            canonical: false, ..
+        } => "Access denied: the playlist file must be .json, .m3u, or .m3u8".to_string(),
+        PathConfinementError::DisallowedExtension {
+            extension,
+            canonical: false,
+            ..
+        } => format!(
             "Access denied: '.{}' files can't be read as playlists. Allowed: {}",
-            ext_str,
+            extension,
             ALLOWED_PLAYLIST_READ_EXTENSIONS.join(", ")
-        ));
-    }
-
-    // 6. Check existence
-    if !path.exists() {
-        return Err(format!(
+        ),
+        PathConfinementError::MissingExtension {
+            canonical: true, ..
+        }
+        | PathConfinementError::DisallowedExtension {
+            canonical: true, ..
+        } => "Access denied: resolved playlist file must be .json, .m3u, or .m3u8".to_string(),
+        PathConfinementError::NotFound {
+            path: rejected_path,
+        } => format!(
             "The playlist file doesn't exist: {}",
-            path.display()
-        ));
-    }
-
-    // 7. Check size limit before canonicalization/reading (10 MB limit)
-    let meta = std::fs::symlink_metadata(path)
-        .map_err(|e| format!("Couldn't read the file {}: {}", path.display(), e))?;
-
-    if meta.len() > MAX_PLAYLIST_FILE_SIZE_BYTES {
-        return Err(format!(
-            "Access denied: the playlist file exceeds the 10 MB limit ({} bytes)",
-            meta.len()
-        ));
-    }
-
-    // 8. Canonicalize symlinks and recheck target metadata, hidden name, extension, and system paths
-    let canonical_path = std::fs::canonicalize(path).map_err(|e| {
-        format!(
+            rejected_path.display()
+        ),
+        PathConfinementError::SymlinkMetadataFailed {
+            path: rejected_path,
+            source,
+        } => format!(
+            "Couldn't read the file {}: {}",
+            rejected_path.display(),
+            source
+        ),
+        PathConfinementError::CanonicalizeFailed {
+            path: rejected_path,
+            source,
+        } => format!(
             "Could not resolve the playlist file {}: {}",
-            path.display(),
-            e
-        )
-    })?;
-
-    let target_meta = std::fs::metadata(&canonical_path).map_err(|e| {
-        format!(
+            rejected_path.display(),
+            source
+        ),
+        PathConfinementError::TargetMetadataFailed {
+            path: rejected_path,
+            source,
+        } => format!(
             "Could not inspect resolved playlist file {}: {}",
-            canonical_path.display(),
-            e
-        )
-    })?;
-
-    if !target_meta.is_file() {
-        return Err("Access denied: the playlist path must point to a regular file".to_string());
-    }
-
-    if target_meta.len() > MAX_PLAYLIST_FILE_SIZE_BYTES {
-        return Err(format!(
+            rejected_path.display(),
+            source
+        ),
+        PathConfinementError::NotRegularFile { .. } => {
+            "Access denied: the playlist path must point to a regular file".to_string()
+        }
+        PathConfinementError::FileTooLarge { actual_bytes, .. } => format!(
             "Access denied: the playlist file exceeds the 10 MB limit ({} bytes)",
-            target_meta.len()
-        ));
-    }
-
-    let canonical_name = canonical_path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .ok_or_else(|| "Access denied: invalid resolved playlist file name".to_string())?;
-    if canonical_name.starts_with('.') {
-        return Err("Access denied: hidden or configuration files can't be read".to_string());
-    }
-
-    let canonical_ext = canonical_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase());
-    match canonical_ext.as_deref() {
-        Some(e) if ALLOWED_PLAYLIST_READ_EXTENSIONS.contains(&e) => {}
-        _ => {
-            return Err(
-                "Access denied: resolved playlist file must be .json, .m3u, or .m3u8".to_string(),
-            );
+            actual_bytes
+        ),
+        PathConfinementError::NoAllowedBases { .. } => {
+            "Access denied: no allowed playlist directories are defined".to_string()
         }
-    }
-
-    if is_protected_system_path(&canonical_path) {
-        return Err("Access denied: this is a protected system folder".to_string());
-    }
-
-    // 9. Verify containment within allowed base directories
-    if allowed_bases.is_empty() {
-        return Err("Access denied: no allowed playlist directories are defined".to_string());
-    }
-
-    let mut canonical_allowed_bases = Vec::new();
-    for b in allowed_bases {
-        if is_protected_system_path(b) {
-            continue;
+        PathConfinementError::OutsideAllowedBases { .. } => {
+            "Access denied: the playlist file is outside the allowed directories".to_string()
         }
-        if let Ok(c) = std::fs::canonicalize(b) {
-            if !is_protected_system_path(&c) {
-                canonical_allowed_bases.push(c);
-            }
-        }
-        canonical_allowed_bases.push(b.clone());
-    }
-
-    if !canonical_allowed_bases
-        .iter()
-        .any(|base| canonical_path.starts_with(base))
-    {
-        return Err(
-            "Access denied: the playlist file is outside the allowed directories".to_string(),
-        );
-    }
-
-    Ok(canonical_path)
+    })
 }
 
 /// Helper to validate a playlist read path against default allowed directories.
@@ -1978,41 +1878,9 @@ pub const ALLOWED_WRITE_EXTENSIONS: &[&str] =
 /// Returns the set of allowed base directories for export persistence.
 /// Strictly confined to the user's Downloads, Documents, and app data directory.
 pub fn get_allowed_write_directories() -> Vec<std::path::PathBuf> {
-    let mut bases = Vec::new();
-
-    if let Some(download) = dirs::download_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&download) {
-            bases.push(canon);
-        }
-        bases.push(download);
-    }
-
-    if let Some(doc) = dirs::document_dir() {
-        if let Ok(canon) = std::fs::canonicalize(&doc) {
-            bases.push(canon);
-        }
-        bases.push(doc);
-    }
-
-    if let Some(data_local) = dirs::data_local_dir() {
-        let app_dir = data_local.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    if let Some(data) = dirs::data_dir() {
-        let app_dir = data.join("com.syncify.app");
-        if let Ok(canon) = std::fs::canonicalize(&app_dir) {
-            bases.push(canon);
-        }
-        bases.push(app_dir);
-    }
-
-    bases.sort();
-    bases.dedup();
-    bases
+    super::path_confinement::collect_allowed_directories(
+        super::path_confinement::AllowedDirectoryScope::default(),
+    )
 }
 
 /// Carpetas del sistema y de credenciales donde nunca se escribe un export.
