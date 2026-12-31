@@ -119,10 +119,6 @@ function modeLabel(mode: CompositionMode): string {
   return options.find(option => option.id === mode)?.label ?? mode
 }
 
-function messageOf(err: unknown): string {
-  return formatActionError(err)
-}
-
 onMounted(async () => {
   try {
     const mode = await getCompositionMode()
@@ -132,7 +128,7 @@ onMounted(async () => {
     savedMode.value = mode
     error.value = null
   } catch (err) {
-    error.value = `Could not load the composition mode: ${messageOf(err)}`
+    error.value = `Could not load the composition mode: ${formatActionError(err)}`
   } finally {
     loading.value = false
   }
@@ -154,7 +150,7 @@ async function save() {
     savedOnce.value = true
     error.value = null
   } catch (err) {
-    error.value = `Could not save the composition mode: ${messageOf(err)}`
+    error.value = `Could not save the composition mode: ${formatActionError(err)}`
     selected.value = savedMode.value
   } finally {
     saving.value = false

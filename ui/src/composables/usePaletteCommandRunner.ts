@@ -30,10 +30,6 @@ export const PALETTE_TASK_IDS = {
   exportLibrary: 'export-library',
 } as const
 
-function errorMessage(err: unknown): string {
-  return formatActionError(err)
-}
-
 export function usePaletteCommandRunner() {
   const globalTasks = useGlobalTasks()
   const toast = useToast()
@@ -88,7 +84,7 @@ export function usePaletteCommandRunner() {
       toast.error(`${displayName} sync failed`, reason)
       return false
     } catch (err) {
-      const msg = errorMessage(err)
+      const msg = formatActionError(err)
       globalTasks.failSyncTask(rootService, msg, msg.includes('RequiresAuth'))
       toast.error(`${displayName} sync failed`, msg)
       return false
@@ -171,7 +167,7 @@ export function usePaletteCommandRunner() {
         toast.info('Favorites download cancelled', 'Stopped before queueing downloads.')
         return false
       }
-      const msg = errorMessage(err)
+      const msg = formatActionError(err)
       globalTasks.completeTask(taskId, false, msg)
       toast.error('Failed to run "Download all favorites"', msg)
       return false
@@ -278,7 +274,7 @@ export function usePaletteCommandRunner() {
         toast.info('Lyrics fetch cancelled', 'Stopped fetching lyrics.')
         return false
       }
-      const msg = errorMessage(err)
+      const msg = formatActionError(err)
       globalTasks.completeTask(taskId, false, msg)
       toast.error('Failed to run "Fetch lyrics for all tracks"', msg)
       return false
@@ -315,7 +311,7 @@ export function usePaletteCommandRunner() {
       )
       return true
     } catch (err) {
-      const msg = errorMessage(err)
+      const msg = formatActionError(err)
       globalTasks.completeTask(taskId, false, msg)
       toast.error('Failed to run "Export library"', msg)
       return false

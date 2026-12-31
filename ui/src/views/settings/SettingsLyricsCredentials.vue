@@ -132,17 +132,13 @@ const busy = reactive<Record<string, BusyKind | undefined>>({})
 // foco y la sonda tiene que esperar a esa escritura.
 const pendingSaves: Record<string, Promise<void> | undefined> = {}
 
-function messageOf(error: unknown): string {
-  return formatActionError(error)
-}
-
 async function loadStatus(providerId: string) {
   try {
     statuses.value[providerId] = await getLyricsSourceCredentialStatus(providerId)
     errors.value[providerId] = null
   } catch (error) {
     statuses.value[providerId] = null
-    errors.value[providerId] = messageOf(error)
+    errors.value[providerId] = formatActionError(error)
   }
 }
 
@@ -207,7 +203,7 @@ async function persist(providerId: string) {
     probes.value[providerId] = null
     errors.value[providerId] = null
   } catch (error) {
-    errors.value[providerId] = messageOf(error)
+    errors.value[providerId] = formatActionError(error)
   } finally {
     busy[providerId] = undefined
   }
@@ -221,7 +217,7 @@ async function clear(providerId: string) {
     probes.value[providerId] = null
     errors.value[providerId] = null
   } catch (error) {
-    errors.value[providerId] = messageOf(error)
+    errors.value[providerId] = formatActionError(error)
   } finally {
     busy[providerId] = undefined
   }
@@ -235,7 +231,7 @@ async function test(providerId: string) {
     errors.value[providerId] = null
   } catch (error) {
     probes.value[providerId] = null
-    errors.value[providerId] = messageOf(error)
+    errors.value[providerId] = formatActionError(error)
   } finally {
     busy[providerId] = undefined
   }

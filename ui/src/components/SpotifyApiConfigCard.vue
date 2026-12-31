@@ -259,6 +259,7 @@ import {
   SPOTIFY_DEFAULT_REDIRECT_URI,
   type SpotifyApiConfig,
 } from '@/api/accounts'
+import { formatActionError } from '@/composables/useActionError'
 import { useToast, confirm as askConfirm } from '@/composables/useToast'
 import { useFieldError } from '@/composables/useFieldError'
 import { copyText } from '@/utils/clipboard'
@@ -313,12 +314,6 @@ const canSave = computed(() => {
   return idOk && secretOk
 })
 
-/** Canonical error extraction (same pattern as OnboardingWizard). */
-function toUserMessage(e: unknown, fallback: string): string {
-  if (e instanceof Error && e.message.trim() !== '') return e.message
-  return fallback
-}
-
 function showSuccess(message: string) {
   successMessage.value = message
   if (successTimer !== null) clearTimeout(successTimer)
@@ -341,7 +336,7 @@ async function reload(): Promise<boolean> {
     return true
   } catch (e) {
     console.error('Could not load the Spotify configuration:', e)
-    error.value = toUserMessage(
+    error.value = formatActionError(
       e,
       'Could not read the Spotify credentials status from the database. Click "Refresh status" to try again.'
     )
@@ -383,7 +378,7 @@ async function save() {
     console.error('Could not save the credentials:', e)
     successMessage.value = ''
     invalidTarget.value = 'both'
-    error.value = toUserMessage(
+    error.value = formatActionError(
       e,
       'Could not save the credentials. Check the values and try again.'
     )
@@ -413,7 +408,7 @@ async function clearCredentials() {
   } catch (e) {
     console.error('Could not clear the credentials:', e)
     successMessage.value = ''
-    error.value = toUserMessage(
+    error.value = formatActionError(
       e,
       'Could not clear the credentials. Try again.'
     )

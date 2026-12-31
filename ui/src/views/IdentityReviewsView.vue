@@ -53,7 +53,7 @@ import {
   type EmptyUpcAlbum,
   type EmptyUpcAlbumChoice,
 } from '@/api/emptyUpcAlbums'
-import { TauriError } from '@/api/tauri'
+import { formatActionError } from '@/composables/useActionError'
 import { useTablist } from '@/composables/useTablist'
 
 defineOptions({ name: 'IdentityReviewsView' })
@@ -206,7 +206,7 @@ async function runAlbumAction(action: () => Promise<void>, message: string): Pro
     await action()
     notice.value = message
   } catch (cause) {
-    resolutionError.value = errorMessage(cause)
+    resolutionError.value = formatActionError(cause)
   } finally {
     linkingAlbumId.value = null
     await loadQueue()
@@ -301,7 +301,7 @@ async function decideSignal(signal: LibrarySignal, accept: boolean): Promise<voi
       await loadSignals()
     }
   } catch (cause) {
-    resolutionError.value = errorMessage(cause)
+    resolutionError.value = formatActionError(cause)
   } finally {
     resolving.value = false
   }
@@ -452,12 +452,6 @@ const canMerge = computed(
   () => selectedReview.value !== null && selectedCandidate.value !== null && !resolving.value,
 )
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof TauriError) return cause.message
-  if (cause instanceof Error) return cause.message
-  return String(cause)
-}
-
 function evidence(value: string | null | undefined): string {
   const trimmed = value?.trim()
   return trimmed ? trimmed : '—'
@@ -523,10 +517,10 @@ async function load(): Promise<void> {
     await Promise.all([loadQueue(), loadSignals()])
     identityFailed.value = identityError !== null
     if (identityError !== null && queueItems.value.length === 0 && downloadReviews.value.length === 0 && signals.value.length === 0) {
-      error.value = errorMessage(identityError)
+      error.value = formatActionError(identityError)
     }
   } catch (cause) {
-    error.value = errorMessage(cause)
+    error.value = formatActionError(cause)
   } finally {
     loading.value = false
   }
@@ -574,7 +568,7 @@ async function applyResolution(resolution: IdentityReviewResolution): Promise<vo
     await load()
     notice.value = message
   } catch (cause) {
-    resolutionError.value = errorMessage(cause)
+    resolutionError.value = formatActionError(cause)
   } finally {
     resolving.value = false
   }

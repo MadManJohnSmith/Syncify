@@ -17,7 +17,7 @@ import {
   type DownloadReview,
   type DownloadReviewAction,
 } from '@/api/downloadReviews'
-import { TauriError } from '@/api/tauri'
+import { formatActionError } from '@/composables/useActionError'
 
 defineOptions({ name: 'DownloadReviewsPanel' })
 
@@ -41,12 +41,6 @@ const KIND_HINT: Record<DownloadReview['kind'], string> = {
     'The file has the right ISRC or source, but its details do not match the track in your library.',
 }
 
-function errorMessage(cause: unknown): string {
-  if (cause instanceof TauriError) return cause.message
-  if (cause instanceof Error) return cause.message
-  return String(cause)
-}
-
 async function resolve(review: DownloadReview, action: DownloadReviewAction): Promise<void> {
   if (busyId.value !== null) return
   busyId.value = review.id
@@ -60,7 +54,7 @@ async function resolve(review: DownloadReview, action: DownloadReviewAction): Pr
         : `Rejected “${review.title}”. The file was deleted from Rejected downloads.`,
     )
   } catch (cause) {
-    emit('failed', errorMessage(cause))
+    emit('failed', formatActionError(cause))
   } finally {
     busyId.value = null
   }

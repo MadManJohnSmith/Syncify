@@ -999,10 +999,6 @@ const albumTotal = ref(0)
 const artistTotal = ref(0)
 const discoveryError = ref<string | null>(null)
 
-function messageOf(e: unknown): string {
-  return formatActionError(e)
-}
-
 const STORAGE_BYTE_OPTIONS = {
   empty: '0 Bytes',
   byteLabel: 'Bytes',
@@ -1525,7 +1521,7 @@ async function loadListening() {
     listening.value = await dashboardApi.getListeningOverview(10)
   } catch (e) {
     listening.value = null
-    listeningError.value = `Could not load listening stats: ${messageOf(e)}`
+    listeningError.value = `Could not load listening stats: ${formatActionError(e)}`
   }
 }
 
@@ -1548,7 +1544,7 @@ async function loadProviders() {
     const fresh = await counts
     if (fresh) libraryCounts.value = fresh
   } catch (e) {
-    providersError.value = `Could not load providers: ${messageOf(e)}`
+    providersError.value = `Could not load providers: ${formatActionError(e)}`
   }
 }
 
@@ -1589,7 +1585,7 @@ async function shuffleAlbums() {
   try {
     await loadRandomAlbums()
   } catch (e) {
-    toast.error('Could not shuffle albums', messageOf(e))
+    toast.error('Could not shuffle albums', formatActionError(e))
   }
 }
 
@@ -1597,7 +1593,7 @@ async function shuffleArtists() {
   try {
     await loadRandomArtists()
   } catch (e) {
-    toast.error('Could not shuffle artists', messageOf(e))
+    toast.error('Could not shuffle artists', formatActionError(e))
   }
 }
 
@@ -1622,7 +1618,7 @@ async function loadDiscovery(keepPicks: boolean) {
       : loadRandomArtists(),
   ])
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
-  if (failed) discoveryError.value = `Could not load: ${messageOf(failed.reason)}`
+  if (failed) discoveryError.value = `Could not load: ${formatActionError(failed.reason)}`
 }
 
 async function handleAutoResolveDuplicates() {
@@ -1854,7 +1850,7 @@ async function fetchData({ keepPicks = false }: { keepPicks?: boolean } = {}) {
 
       if (background && rejectedReasons.length > 0) {
         // Con cifras ya en pantalla, un refresco fallido no las tapa: avisa y sigue.
-        toast.error('Could not refresh the dashboard', messageOf(rejectedReasons[0]))
+        toast.error('Could not refresh the dashboard', formatActionError(rejectedReasons[0]))
       }
       if (!allPrimaryFailed) {
         lastUpdated.value = 'just now'

@@ -125,6 +125,21 @@ function accessesMessageOf(node, subjectText, sourceCode) {
   return false
 }
 
+function extractsMessageInStatement(stmt, subjectText, sourceCode) {
+  if (!stmt) return false
+  if (stmt.type === 'BlockStatement') {
+    if (stmt.body.length !== 1) return false
+    return extractsMessageInStatement(stmt.body[0], subjectText, sourceCode)
+  }
+  if (stmt.type === 'ReturnStatement') {
+    return accessesMessageOf(stmt.argument, subjectText, sourceCode)
+  }
+  if (stmt.type === 'ExpressionStatement' && stmt.expression.type === 'AssignmentExpression') {
+    return accessesMessageOf(stmt.expression.right, subjectText, sourceCode)
+  }
+  return false
+}
+
 const noInlineErrorExtraction = {
   meta: {
     type: 'problem',
@@ -142,6 +157,14 @@ const noInlineErrorExtraction = {
         if (!subject) return
         const subjectText = sourceCode.getText(subject)
         if (accessesMessageOf(node.consequent, subjectText, sourceCode)) {
+          context.report({ node, messageId: 'useFormatActionError' })
+        }
+      },
+      IfStatement(node) {
+        const subject = findErrorInstanceofSubject(node.test)
+        if (!subject) return
+        const subjectText = sourceCode.getText(subject)
+        if (extractsMessageInStatement(node.consequent, subjectText, sourceCode)) {
           context.report({ node, messageId: 'useFormatActionError' })
         }
       },

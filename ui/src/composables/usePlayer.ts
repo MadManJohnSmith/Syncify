@@ -152,10 +152,6 @@ function uuidV4(): string {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function messageOf(err: unknown): string {
-    return formatActionError(err);
-}
-
 /**
  * Classifier for definitive library errors (deleted track, invalid UUID,
  * broken FK): they are discarded without retrying. Everything else (busy DB,
@@ -401,7 +397,7 @@ function effectiveEngineVolume(): number {
  * never puts paths in its error text).
  */
 function reportEngineFailure(err: unknown): void {
-    error.value = messageOf(err);
+    error.value = formatActionError(err);
     isPlaying.value = false;
     setMediaSessionPlaybackState('paused');
 }
@@ -497,7 +493,7 @@ async function topUpFromFeeder(): Promise<void> {
                 playbackQueueEnqueue(incoming.map(t => t.id), false),
             );
         } catch (err) {
-            console.warn(`[player] queue window not persisted: ${messageOf(err)}`);
+            console.warn(`[player] queue window not persisted: ${formatActionError(err)}`);
         }
         if (feeder !== queueFeeder) return;
         const entries: PlaybackQueueEntry[] = incoming.map((track, i) => ({
@@ -508,7 +504,7 @@ async function topUpFromFeeder(): Promise<void> {
         queue.value = [...queue.value, ...entries];
         baseOrder = [...baseOrder, ...positions.map(i => entries[order.indexOf(i)].entryId)];
     } catch (err) {
-        console.warn(`[player] could not load the next queue window: ${messageOf(err)}`);
+        console.warn(`[player] could not load the next queue window: ${formatActionError(err)}`);
     } finally {
         feederBusy = false;
     }
@@ -605,7 +601,7 @@ async function maybeAutoplay(): Promise<void> {
                 playbackQueueEnqueue(more.map(t => t.id), false),
             );
         } catch (err) {
-            console.warn(`[player] autoplay tracks not persisted: ${messageOf(err)}`);
+            console.warn(`[player] autoplay tracks not persisted: ${formatActionError(err)}`);
         }
         // Mientras se persistía, la cola pudo cambiar: lo escrito se retira.
         stale = autoplaySeed()?.entryId !== seed.entryId;
@@ -628,7 +624,7 @@ async function maybeAutoplay(): Promise<void> {
             void advanceTrack();
         }
     } catch (err) {
-        console.warn(`[player] autoplay could not pick the next tracks: ${messageOf(err)}`);
+        console.warn(`[player] autoplay could not pick the next tracks: ${formatActionError(err)}`);
     } finally {
         autoplayBusy = false;
         if (stale) void maybeAutoplay();
@@ -745,7 +741,7 @@ function persistQueueWrite(what: string, op: () => Promise<unknown>): void {
     const keep = what === 'volume' || what === 'modes';
     enqueueSerializedQueueWrite(() => Promise.resolve(op()), keep).catch((err: unknown) => {
         if (err instanceof SupersededQueueWrite) return;
-        console.warn(`[player] persisting queue failed (${what}): ${messageOf(err)}`);
+        console.warn(`[player] persisting queue failed (${what}): ${formatActionError(err)}`);
     });
 }
 
@@ -917,7 +913,7 @@ function bindEngineEvents(): void {
         }
         updateMediaSessionPosition();
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:tick: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:tick: ${formatActionError(err)}`);
     });
     void onPlayerStreamState(state => {
         if (state.seq !== engineSeq) return;
@@ -936,7 +932,7 @@ function bindEngineEvents(): void {
             matchMethod: state.matchMethod,
         };
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:stream-state: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:stream-state: ${formatActionError(err)}`);
     });
     void onPlayerEnded(seq => {
         if (seq !== engineSeq) {
@@ -960,7 +956,7 @@ function bindEngineEvents(): void {
         // queue), the track stays stopped here — the UI never advances.
         setMediaSessionPlaybackState('paused');
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:ended: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:ended: ${formatActionError(err)}`);
     });
     void onPlayerPrefetchState(state => {
         // #136: el backend publica si la siguiente quedó encadenada o si habrá
@@ -973,12 +969,12 @@ function bindEngineEvents(): void {
             );
         }
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:prefetch-state: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:prefetch-state: ${formatActionError(err)}`);
     });
     void onPlayerAdvanced(advanced => {
         syncFromBackendAdvance(advanced);
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:advanced: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:advanced: ${formatActionError(err)}`);
     });
     void onPlayerQueueEnded(seq => {
         // #799: fin de cola. Normalmente es la generación de la pista terminada;
@@ -1001,7 +997,7 @@ function bindEngineEvents(): void {
         // backend y se sigue con la siguiente.
         if (queue.value.length > 0) void recoverLostBackendQueue();
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:queue-ended: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:queue-ended: ${formatActionError(err)}`);
     });
     void onPlayerAdvanceFailed(failure => {
         // #492: el backend no pudo abrir la siguiente entrada. Antes solo
@@ -1023,10 +1019,10 @@ function bindEngineEvents(): void {
             `Could not continue to the next track${failure.error ? `: ${failure.error}` : '.'}`,
         );
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:advance-failed: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:advance-failed: ${formatActionError(err)}`);
     });
     void onPlayerQueueEntryChanged(syncQueueEntryChanged).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:queue-entry-changed: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:queue-entry-changed: ${formatActionError(err)}`);
     });
     void onPlayerModesChanged(modes => {
         // P02 (#133): las acciones de MPRIS las ejecuta el backend. La UI sólo
@@ -1048,7 +1044,7 @@ function bindEngineEvents(): void {
             }
         }
     }).catch((err: unknown) => {
-        console.warn(`[player] could not subscribe to player:modes-changed: ${messageOf(err)}`);
+        console.warn(`[player] could not subscribe to player:modes-changed: ${formatActionError(err)}`);
     });
     bindMediaSessionHandlers();
 }
@@ -1189,7 +1185,7 @@ async function syncFromBackendAdvance(advanced: PlayerAdvanced): Promise<void> {
             updateMediaSessionMetadata(track);
         }
     } catch (err) {
-        console.warn(`[player] metadata of advanced track ${advanced.trackId}: ${messageOf(err)}`);
+        console.warn(`[player] metadata of advanced track ${advanced.trackId}: ${formatActionError(err)}`);
     }
 }
 
@@ -1236,7 +1232,7 @@ function syncQueueEntryChanged(dto: PlaybackQueueEntryDto): void {
         currentEntry.value = { ...currentEntryNow, track };
         updateMediaSessionMetadata(track);
     }).catch((err: unknown) => {
-        console.warn(`[player] metadata of promoted track ${updated.trackId}: ${messageOf(err)}`);
+        console.warn(`[player] metadata of promoted track ${updated.trackId}: ${formatActionError(err)}`);
     });
 }
 
@@ -1258,7 +1254,7 @@ async function ensureProjection(entry: PlaybackQueueEntry): Promise<ProjectionRe
         entry.track = projectMetadata(meta);
         return entry.track;
     } catch (err) {
-        return isDefinitiveLibraryError(messageOf(err)) ? 'dead' : 'error';
+        return isDefinitiveLibraryError(formatActionError(err)) ? 'dead' : 'error';
     }
 }
 
@@ -1322,7 +1318,7 @@ async function resolveAndPlay(entry: PlaybackQueueEntry, transition: Transition)
     } catch (err) {
         // Un avance del backend o de MPRIS pudo tomar el relevo sin abortar la
         // transición de la UI: no es un fallo que contar.
-        if (transition.aborted || isReplacedLoad(messageOf(err))) return 'aborted';
+        if (transition.aborted || isReplacedLoad(formatActionError(err))) return 'aborted';
         reportEngineFailure(err);
         if (loadedPath !== null) {
             survivingLoad = { positionSec: positionSec.value, durationSec: durationSec.value };
@@ -1499,7 +1495,7 @@ async function recoverLostBackendQueue(): Promise<void> {
                 });
                 baseOrder = baseOrder.map(id => renamed.get(id) ?? id);
             } catch (err) {
-                console.warn(`[player] could not restore the queue in the backend: ${messageOf(err)}`);
+                console.warn(`[player] could not restore the queue in the backend: ${formatActionError(err)}`);
             }
         }
         if (queue.value.length > 0) await advanceTrack();
@@ -1621,7 +1617,7 @@ async function enqueueEntries(tracks: PlayerTrack[], atFront: boolean): Promise<
             );
         }
     } catch (err) {
-        console.warn(`[player] enqueue not persisted: ${messageOf(err)}`);
+        console.warn(`[player] enqueue not persisted: ${formatActionError(err)}`);
     }
     return tracks.map((track, i) => ({
         entryId: ids && ids[i] ? ids[i] : uuidV4(),
@@ -1718,7 +1714,7 @@ async function playProviderItem(item: ProviderPlayableItem): Promise<void> {
     try {
         entry = await enqueueProviderEntry(item, false);
     } catch (err) {
-        error.value = messageOf(err);
+        error.value = formatActionError(err);
         throw new Error(error.value);
     }
     const outcome = await resolveAndPlay(entry, transition);
@@ -1841,7 +1837,7 @@ async function loadReplacementQueue(
     try {
         await persisted;
     } catch (err) {
-        console.warn(`[player] queue replacement not persisted: ${messageOf(err)}`);
+        console.warn(`[player] queue replacement not persisted: ${formatActionError(err)}`);
     }
     // Mientras se persistía, otra reproducción pudo tomar el relevo (p. ej. un
     // Shuffle seguido de un clic en otra fila): esta ya no debe pisar su cola.
@@ -1962,7 +1958,7 @@ async function previous(): Promise<void> {
         try {
             await playbackQueueReturnToPendingAndSetCurrentEntry(entry.entryId);
         } catch (err) {
-            console.warn(`[player] persisting queue failed (previous): ${messageOf(err)}`);
+            console.warn(`[player] persisting queue failed (previous): ${formatActionError(err)}`);
         }
         if (transition.aborted) return;
         if (await resolveAndPlay(entry, transition) === 'failed') noticeLoadFailure();
@@ -2191,7 +2187,7 @@ async function restoreFromPersistence(): Promise<void> {
         // Storage unavailable: nothing to clean.
     }
     const snap = await Promise.resolve(getPlaybackQueueSnapshot()).catch((err: unknown) => {
-        console.warn(`[player] queue restore failed: ${messageOf(err)}`);
+        console.warn(`[player] queue restore failed: ${formatActionError(err)}`);
         return null;
     });
     if (!snap || typeof snap !== 'object') return;

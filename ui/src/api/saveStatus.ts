@@ -20,10 +20,6 @@ const status = computed<SaveStatus>(() => {
     return savedOnce.value ? 'saved' : 'idle'
 })
 
-function messageOf(error: unknown): string {
-    return formatActionError(error)
-}
-
 /** Un valor rechazado antes de guardar, o un fallo que no pasó por `trackSave`. */
 export function reportSaveError(message: string): void {
     failure.value = message
@@ -39,7 +35,7 @@ export async function trackSave<T>(write: Promise<T>): Promise<T> {
         savedOnce.value = true
         return result
     } catch (error) {
-        failure.value = messageOf(error)
+        failure.value = formatActionError(error)
         throw error
     } finally {
         pending.value -= 1
