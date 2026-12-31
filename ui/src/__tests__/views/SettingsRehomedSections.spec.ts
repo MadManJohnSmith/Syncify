@@ -6,6 +6,7 @@
 import { describe, it, expect, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
+import SettingsFolders from '../../views/settings/SettingsFolders.vue'
 import SettingsQuality from '../../views/settings/SettingsQuality.vue'
 import SettingsSync from '../../views/settings/SettingsSync.vue'
 import SettingsMetadata from '../../views/settings/SettingsMetadata.vue'
@@ -43,21 +44,28 @@ beforeEach(() => {
   })
 })
 
-describe('Folder Structure tab keeps only folders and sidecars (#759)', () => {
-  it('no longer renders the location, quality, fallback, concurrency or BPM controls', async () => {
-    const wrapper = mount(SettingsDownloads)
+describe('Downloads & Output and Folder Structure tabs stay focused on their own controls (#759)', () => {
+  it('keeps download pipeline controls in SettingsDownloads and folder templates in SettingsFolders', async () => {
+    const downloadsWrapper = mount(SettingsDownloads)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="quality-preset-select"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="fallback-action-select"]').exists()).toBe(false)
-    expect(wrapper.find('button[title*="concurrent download thread"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Storage Directory')
-    expect(wrapper.text()).not.toContain('Analyze BPM')
-    expect(wrapper.text()).not.toContain('Allow Quality Downgrade')
-    // Lo suyo sigue ahí.
-    expect(wrapper.find('[data-testid="preset-template-select"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="sidecar-settings"]').exists()).toBe(true)
-    wrapper.unmount()
+    expect(downloadsWrapper.find('[data-testid="quality-preset-select"]').exists()).toBe(false)
+    expect(downloadsWrapper.find('[data-testid="fallback-action-select"]').exists()).toBe(false)
+    expect(downloadsWrapper.find('button[title*="concurrent download thread"]').exists()).toBe(false)
+    expect(downloadsWrapper.text()).not.toContain('Storage Directory')
+    expect(downloadsWrapper.text()).not.toContain('Analyze BPM')
+    expect(downloadsWrapper.text()).not.toContain('Allow Quality Downgrade')
+    expect(downloadsWrapper.find('[data-testid="sidecar-settings"]').exists()).toBe(true)
+    expect(downloadsWrapper.find('[data-testid="preset-template-select"]').exists()).toBe(false)
+    downloadsWrapper.unmount()
+
+    const foldersWrapper = mount(SettingsFolders)
+    await flushPromises()
+
+    expect(foldersWrapper.find('[data-testid="preset-template-select"]').exists()).toBe(true)
+    expect(foldersWrapper.find('[data-testid="sidecar-settings"]').exists()).toBe(false)
+    expect(foldersWrapper.find('[data-testid="quality-preset-select"]').exists()).toBe(false)
+    foldersWrapper.unmount()
   })
 })
 

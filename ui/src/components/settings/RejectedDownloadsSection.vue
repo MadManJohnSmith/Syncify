@@ -1,5 +1,5 @@
 <template>
-  <section class="space-y-4" data-testid="rejected-downloads">
+  <section id="downloads-rejected" class="space-y-4" data-testid="rejected-downloads">
     <h3 class="text-lg font-semibold text-ink">Rejected downloads</h3>
     <p class="text-xs text-ink-2">
       Files that fail verification (wrong track, duration, tags or quality) never enter your library.

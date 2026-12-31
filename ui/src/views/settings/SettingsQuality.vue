@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
     <!-- Global download ceiling (AQ-01, FS-02) -->
-    <section class="space-y-4">
+    <section id="quality-global" class="space-y-4">
       <div class="pb-2 border-b border-line">
         <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
           <span class="material-symbols-outlined text-accent-ink text-[22px]">vertical_align_top</span>
@@ -59,7 +59,7 @@
 
     <QualityPresetSection />
 
-    <section class="space-y-4">
+    <section id="quality-per-service" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Quality Caps (Per Service)</h3>
       <p class="text-sm text-ink-2">Set the maximum quality each streaming service may request. The delivered format is decided by the provider and the file itself, never by a preference the worker ignores.</p>
       

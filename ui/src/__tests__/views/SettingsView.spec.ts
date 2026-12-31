@@ -192,7 +192,7 @@ describe('SettingsView', () => {
         const searchInput = wrapper.get('[data-testid="settings-search-input"]');
         await searchInput.setValue('flac');
         await flushPromises();
-        const flacItems = wrapper.findAll('.settings-nav nav button');
+        const flacItems = wrapper.findAll('.settings-nav-item');
         expect(flacItems).toHaveLength(1);
         expect(flacItems[0].text()).toMatch(/Audio Quality/);
         expect(wrapper.get('h2').text()).toBe('Audio Quality');
@@ -201,14 +201,14 @@ describe('SettingsView', () => {
         // Search by keyword "replaygain" finds Audio Processing
         await searchInput.setValue('replaygain');
         await flushPromises();
-        const replaygainItems = wrapper.findAll('.settings-nav nav button');
+        const replaygainItems = wrapper.findAll('.settings-nav-item');
         expect(replaygainItems).toHaveLength(1);
         expect(replaygainItems[0].text()).toMatch(/Audio Processing/);
 
         // Search by keyword "proxy" finds Advanced
         await searchInput.setValue('proxy');
         await flushPromises();
-        const proxyItems = wrapper.findAll('.settings-nav nav button');
+        const proxyItems = wrapper.findAll('.settings-nav-item');
         expect(proxyItems).toHaveLength(1);
         expect(proxyItems[0].text()).toMatch(/Advanced/);
 
@@ -221,7 +221,97 @@ describe('SettingsView', () => {
 
         // Clearing search restores the selected Core & UI group tab filter
         expect((searchInput.element as HTMLInputElement).value).toBe('');
-        expect(wrapper.findAll('.settings-nav nav button')).toHaveLength(3);
+        expect(wrapper.findAll('.settings-nav-item')).toHaveLength(3);
+        wrapper.unmount();
+    });
+
+    it('separates Downloads & Output and Folder Structure into distinct categories', async () => {
+        const wrapper = mount(SettingsView);
+        await flushPromises();
+
+        const navItems = wrapper.findAll('.settings-nav-item');
+        expect(navItems).toHaveLength(13);
+
+        const downloadsTab = navItems.find(b => b.text().includes('Downloads & Output'));
+        const foldersTab = navItems.find(b => b.text().includes('Folder Structure'));
+        expect(downloadsTab).toBeDefined();
+        expect(foldersTab).toBeDefined();
+
+        await downloadsTab!.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('h2').text()).toBe('Downloads & Output');
+        expect(wrapper.find('[data-testid="sidecar-settings"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="preset-template-select"]').exists()).toBe(false);
+
+        await foldersTab!.trigger('click');
+        await flushPromises();
+        expect(wrapper.get('h2').text()).toBe('Folder Structure');
+        expect(wrapper.find('[data-testid="preset-template-select"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="sidecar-settings"]').exists()).toBe(false);
+        wrapper.unmount();
+    });
+
+    it('indexes rendered sections across categories, jumps to anchors on click, and excludes hidden transcoding terms', async () => {
+        const scrollIntoViewMock = vi.fn();
+        const originalScrollIntoView = Element.prototype.scrollIntoView;
+        Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+        const wrapper = mount(SettingsView, { attachTo: document.body });
+        await flushPromises();
+
+        const searchInput = wrapper.get('[data-testid="settings-search-input"]');
+
+        const expectedMatches: Array<[string, string, string]> = [
+            ['silence', 'Downloads & Output', 'downloads-silence'],
+            ['trim', 'Downloads & Output', 'downloads-silence'],
+            ['rejected', 'Downloads & Output', 'downloads-rejected'],
+            ['auto-download', 'Downloads & Output', 'downloads-favorites'],
+            ['symfonium', 'Metadata & Tags', 'metadata-symfonium'],
+            ['notifications', 'General', 'general-notifications'],
+            ['bpm', 'Metadata & Tags', 'metadata-bpm'],
+            ['tempo', 'Metadata & Tags', 'metadata-bpm'],
+            ['repair', 'Advanced', 'advanced-repairs'],
+            ['vacuum', 'Advanced', 'advanced-debug'],
+            ['reconcile', 'Backup & Restore', 'backup-integrity'],
+            ['concurrency', 'Sync & Scheduling', 'sync-downloads'],
+        ];
+
+        for (const [query, expectedCategory, expectedSectionId] of expectedMatches) {
+            await searchInput.setValue(query);
+            await flushPromises();
+            const matchedCategories = wrapper.findAll('.settings-nav-item').map(el => el.text());
+            expect(matchedCategories.some(text => text.includes(expectedCategory)), query).toBe(true);
+            const jumpLink = wrapper.find(`[data-testid="settings-section-jump-${expectedSectionId}"]`);
+            expect(jumpLink.exists(), `Missing jump link for ${query} -> ${expectedSectionId}`).toBe(true);
+        }
+
+        // Searching "sidecar" matches both Downloads & Output and Lyrics with section jump links
+        await searchInput.setValue('sidecar');
+        await flushPromises();
+        const sidecarCategories = wrapper.findAll('.settings-nav-item').map(el => el.text());
+        expect(sidecarCategories.some(text => text.includes('Downloads & Output'))).toBe(true);
+        expect(sidecarCategories.some(text => text.includes('Lyrics'))).toBe(true);
+        expect(wrapper.find('[data-testid="settings-section-jump-downloads-sidecars"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="settings-section-jump-lyrics-storage"]').exists()).toBe(true);
+
+        // Clicking a section jump link opens its category, scrolls to the anchor, and highlights it
+        await wrapper.get('[data-testid="settings-section-jump-lyrics-storage"]').trigger('click');
+        await flushPromises();
+        expect(wrapper.get('h2').text()).toBe('Lyrics');
+        const targetSection = document.getElementById('lyrics-storage');
+        expect(targetSection).not.toBeNull();
+        expect(scrollIntoViewMock).toHaveBeenCalled();
+        expect(targetSection!.classList.contains('settings-section-highlighted')).toBe(true);
+
+        // Hidden transcoding controls must not produce false-positive search matches
+        for (const hiddenTerm of ['transcoding', 'ffmpeg']) {
+            await searchInput.setValue(hiddenTerm);
+            await flushPromises();
+            expect(wrapper.find('[data-testid="settings-search-empty"]').exists(), hiddenTerm).toBe(true);
+            expect(wrapper.findAll('.settings-nav-item')).toHaveLength(0);
+        }
+
+        Element.prototype.scrollIntoView = originalScrollIntoView;
         wrapper.unmount();
     });
 

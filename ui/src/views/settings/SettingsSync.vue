@@ -7,7 +7,7 @@
       Loading sync settings…
     </div>
     <template v-else>
-    <section class="space-y-4">
+    <section id="sync-per-service" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Per-Service Sync Settings</h3>
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
          <div v-for="service in syncServicesList" :key="service.key" class="p-4 rounded-xl border border-line bg-surface">
@@ -30,7 +30,7 @@
       </div>
     </section>
 
-<section class="space-y-4">
+<section id="sync-downloads" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Download Scheduling</h3>
 
       <DownloadConcurrencySection />
@@ -52,7 +52,7 @@
     <!-- #464: estado del scheduler de #455 y pausa manual. S-05: el
          interruptor general y las pausas por red o batería se guardan aquí;
          el intervalo es de cada cuenta (Accounts › Sync profile). -->
-    <section class="space-y-4">
+    <section id="sync-automatic" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Automatic Sync</h3>
 
       <BaseToggle

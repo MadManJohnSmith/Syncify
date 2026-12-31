@@ -1,0 +1,388 @@
+<template>
+  <div class="space-y-8 animate-in fade-in duration-300">
+    <!-- Folder & File Structure (Template Editor) -->
+    <section id="folders-templates" class="space-y-4">
+      <div class="pb-2 border-b border-line">
+        <h3 class="text-lg font-semibold text-ink flex items-center gap-2">
+          <span class="material-symbols-outlined text-accent-ink text-[22px]">segment</span>
+          Folder &amp; File Naming Structure
+        </h3>
+        <p class="text-xs text-ink-2 mt-0.5">Define naming templates and organization schema for music files</p>
+      </div>
+
+      <div>
+        <label :for="`${formId}-preset`" class="block text-sm font-medium text-ink mb-2">Preset Templates</label>
+        <div class="relative">
+          <select
+            :id="`${formId}-preset`"
+            v-model="selectedPreset"
+            data-testid="preset-template-select"
+            class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent appearance-none cursor-pointer"
+          >
+            <option v-for="(_preset, key) in folderPresets" :key="key" :value="key">{{ key }}</option>
+            <option value="Custom">Custom (User Defined)</option>
+          </select>
+          <div class="absolute inset-y-0 right-0 flex items-center px-2 pointer-events-none text-ink-3">
+            <span class="material-symbols-outlined text-[20px]">expand_more</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-6 rounded-xl border border-line bg-surface space-y-4">
+        <h4 class="font-medium text-ink mb-2">Template Editor</h4>
+
+        <div class="space-y-4">
+          <div>
+            <label :for="`${formId}-folder-template`" class="block text-sm font-medium text-ink mb-2">Folder template</label>
+            <input
+              :id="`${formId}-folder-template`"
+              v-model="folderTemplate"
+              type="text"
+              data-testid="folder-template-input"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
+              @input="selectedPreset = 'Custom'"
+              @blur="saveTemplates"
+            />
+          </div>
+          <div>
+            <label :for="`${formId}-file-template`" class="block text-sm font-medium text-ink mb-2">File naming template</label>
+            <input
+              :id="`${formId}-file-template`"
+              v-model="fileTemplate"
+              type="text"
+              data-testid="file-template-input"
+              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
+              @input="selectedPreset = 'Custom'"
+              @blur="saveTemplates"
+            />
+          </div>
+        </div>
+
+        <p v-if="templateError" data-testid="template-error" role="alert" class="text-xs text-error">{{ templateError }}</p>
+
+        <p v-if="unknownTemplateVariables.length" data-testid="unknown-template-variables" role="alert" class="text-xs text-warn">
+          Unknown variables are removed from the generated path:
+          <span class="font-mono">{{ unknownTemplateVariables.join(', ') }}</span>
+        </p>
+
+        <!-- Template Variables Cheat Sheet -->
+        <div class="mt-4">
+          <button
+            type="button"
+            class="min-h-8 flex items-center gap-2 text-sm text-accent-ink hover:underline font-medium cursor-pointer"
+            @click="showVariables = !showVariables"
+          >
+            <span class="material-symbols-outlined text-[18px]">{{ showVariables ? 'expand_less' : 'expand_more' }}</span>
+            {{ showVariables ? 'Hide available variables' : 'Show available variables' }}
+          </button>
+
+          <div v-if="showVariables" class="mt-3 p-4 bg-base rounded-lg border border-line text-xs space-y-3 max-h-60 overflow-y-auto custom-scrollbar">
+            <div v-for="(vars, category) in templateVariables" :key="category">
+              <h5 class="font-bold text-ink mb-2">{{ category }}</h5>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  v-for="v in vars"
+                  :key="v"
+                  type="button"
+                  class="min-h-8 px-2 py-1 bg-elevated rounded border border-line-control text-ink-2 font-mono text-xs cursor-pointer hover:bg-accent-soft hover:text-accent-ink hover:border-accent/30 transition-colors"
+                  title="Click to copy variable"
+                  @click="insertVariable(v)"
+                >
+                  {{ v }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Path Preview -->
+        <div class="mt-4 p-4 bg-base rounded-lg border border-dashed border-line-strong">
+          <div class="flex justify-between items-center mb-2">
+            <span class="text-xs text-ink-2 uppercase tracking-wider font-semibold">Generated Path Preview</span>
+          </div>
+          <div class="font-mono text-sm text-ink break-all flex items-center gap-2">
+            <span class="text-accent-ink material-symbols-outlined text-[18px]">audiotrack</span>
+            <span class="text-ink-2 font-sans text-xs">{{ downloadSettings.downloadDto.library_root || 'Music' }}\</span>
+            <span>{{ previewPath }}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- File Naming Rules -->
+    <section id="folders-rules" class="p-6 rounded-xl border border-line bg-surface space-y-4">
+      <h3 class="text-base font-semibold text-ink">File Naming Rules</h3>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label :for="`${formId}-artist-separator`" class="block text-xs font-medium text-ink-2 mb-1">Artist Separator</label>
+          <input
+            :id="`${formId}-artist-separator`"
+            v-model="downloadSettings.folderSettings.artist_separator"
+            type="text"
+            :aria-describedby="`${formId}-artist-separator-hint`"
+            :aria-invalid="Boolean(separatorError)"
+            placeholder=", "
+            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3 text-sm focus-visible:focus-ring"
+            @change="saveArtistSeparator"
+          />
+          <p :id="`${formId}-artist-separator-hint`" class="text-[11px] text-ink-2 mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
+          <p v-if="separatorError" role="alert" class="text-xs text-error">{{ separatorError }}</p>
+        </div>
+        <div>
+          <label :for="`${formId}-replace-spaces`" class="block text-xs font-medium text-ink-2 mb-1">Replace spaces in filenames with</label>
+          <select
+            :id="`${formId}-replace-spaces`"
+            v-model="downloadSettings.folderSettings.replace_spaces_with"
+            :aria-describedby="`${formId}-replace-spaces-hint`"
+            class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring"
+            @change="downloadSettings.saveFolderSettings()"
+          >
+            <option :value="null">Keep spaces (Default)</option>
+            <option value="_">Underscore (_)</option>
+            <option value="-">Hyphen (-)</option>
+            <option value=".">Dot (.)</option>
+          </select>
+          <p :id="`${formId}-replace-spaces-hint`" class="text-[11px] text-ink-2 mt-1">Character replacement for whitespace across paths</p>
+        </div>
+      </div>
+      <div>
+        <label :for="`${formId}-max-path-length`" class="block text-xs font-medium text-ink-2 mb-1">Max path / filename length</label>
+        <input
+          :id="`${formId}-max-path-length`"
+          v-model="downloadSettings.folderSettings.max_path_length"
+          type="number"
+          data-testid="max-path-length-input"
+          :aria-invalid="Boolean(pathLengthError)"
+          min="64"
+          max="1024"
+          class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring"
+          @change="saveMaxPathLength"
+        />
+        <p v-if="pathLengthError" role="alert" class="text-xs text-error">{{ pathLengthError }}</p>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import { normalizeServiceQuality } from '@/api/settings'
+import { reportSaveError } from '@/api/saveStatus'
+import { useToast } from '@/composables/useToast'
+import { copyText } from '@/utils/clipboard'
+import { nextFormId } from '@/utils/formId'
+
+const formId = nextFormId('settings-folders')
+
+const downloadSettings = useDownloadSettings()
+const toast = useToast()
+
+const showVariables = ref(false)
+const selectedPreset = ref('Symfonium-optimized')
+const folderTemplate = ref('{AlbumArtist}/{Album} ({Year})')
+const fileTemplate = ref('{TrackNumber:pad2}. {Title}.{Format:lower}')
+const selectedGlobalQuality = ref('hires')
+const selectedGlobalFormat = ref('flac')
+
+const folderPresets: Record<string, { folder: string; file: string }> = {
+  'Symfonium-optimized': { folder: '{AlbumArtist}/{Album} ({Year})', file: '{TrackNumber:pad2}. {Title}.{Format:lower}' },
+  'Audiophile': { folder: '{AlbumArtist}/{Year} - {Album} [{Quality}]', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'MusicBrainz-friendly': { folder: '{AlbumArtist}/{MBReleaseID} - {Album}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Label-centric': { folder: '{Label}/{AlbumArtist}/{Album} ({Year})', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Alphabetized': { folder: '{FirstLetter:upper}/{AlbumArtist}/{Album}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Quality-Sorted': { folder: '{Quality}/{AlbumArtist}/{Album}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Source-Based': { folder: '{Source}/{AlbumArtist}/{Album} [{Quality}]', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Genre-Based': { folder: '{Genre}/{AlbumArtist}/{Album}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Compilation-Safe': { folder: 'Compilations/{Album} ({Year})', file: '{TrackNumber:pad2} - {Artist} - {Title}.{Format:lower}' },
+  'Classical Music': { folder: '{Composer}/{Work}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Multi-Disc': { folder: '{AlbumArtist}/{Album}/Disc {DiscNumber}', file: '{TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Plex/Jellyfin Compatible': { folder: '{AlbumArtist}/{Album} ({Year})', file: '{AlbumArtist} - {Album} - {TrackNumber:pad2} - {Title}.{Format:lower}' },
+  'Minimalist': { folder: '{AlbumArtist} - {Album}', file: '{TrackNumber:pad2} {Title}.{Format:lower}' },
+  'Archival': { folder: '{AlbumArtist}/{Year} - {Album} [{Quality}] [{Source}] [{CatalogNumber}]', file: '{TrackNumber:pad2} - {Title} [{ISRC}].{Format:lower}' },
+}
+
+const templateVariables = {
+  'Track Metadata': ['{Artist}', '{AlbumArtist}', '{Album}', '{Title}', '{TrackNumber}', '{TrackNumber:pad2}', '{DiscNumber}', '{DiscNumber:pad2}', '{Year}', '{Date}', '{OriginalDate}', '{Genre}'],
+  'Audio Quality': ['{Quality}', '{SampleRate}', '{BitDepth}', '{Format}', '{Format:lower}'],
+  'Identifiers': ['{ISRC}', '{MBTrackID}', '{MBReleaseID}', '{Barcode}', '{CatalogNumber}'],
+  'Source': ['{Source}', '{Label}', '{ReleaseType}', '{Media}'],
+  'Organization': ['{FirstLetter}', '{FirstLetter:upper}', '{ArtistInitial}'],
+  'Classical': ['{Composer}', '{Work}'],
+}
+
+// Watch preset selection changes
+watch(selectedPreset, (newPreset) => {
+  if (newPreset !== 'Custom' && folderPresets[newPreset]) {
+    folderTemplate.value = folderPresets[newPreset].folder
+    fileTemplate.value = folderPresets[newPreset].file
+  }
+})
+
+function syncPresetFromTemplates() {
+  const curFolder = (folderTemplate.value || '').trim()
+  const curFile = (fileTemplate.value || '').trim()
+  for (const [key, val] of Object.entries(folderPresets)) {
+    if (val.folder === curFolder && (val.file === curFile || val.file.replace('.{Format:lower}', '') === curFile.replace('.{Format:lower}', ''))) {
+      selectedPreset.value = key
+      return
+    }
+  }
+  selectedPreset.value = 'Custom'
+}
+
+// El renderer de Rust sustituye exactamente este catálogo; la paleta y el
+// aviso de variables desconocidas se derivan de la misma lista.
+const supportedTemplateVariables = new Set(
+  Object.values(templateVariables).flat().map(variable => variable.slice(1, -1))
+)
+
+const unknownTemplateVariables = computed(() => {
+  const unknown = new Set<string>()
+  for (const match of `${folderTemplate.value}/${fileTemplate.value}`.matchAll(/\{([^}]*)\}/g)) {
+    if (!supportedTemplateVariables.has(match[1])) unknown.add(`{${match[1]}}`)
+  }
+  return [...unknown]
+})
+
+// Path preview
+const previewPath = computed(() => {
+  let path = `${folderTemplate.value}/${fileTemplate.value}`
+
+  const overrides: Record<string, string> = {
+    '{Artist}': 'Queen', '{AlbumArtist}': 'Queen', '{Album}': 'A Night at the Opera', '{Title}': 'Bohemian Rhapsody',
+    '{TrackNumber}': '1', '{TrackNumber:pad2}': '01', '{DiscNumber}': '1', '{DiscNumber:pad2}': '01',
+    '{Year}': '1975', '{Date}': '1975-10-31', '{OriginalDate}': '1975-10-31', '{Genre}': 'Rock',
+    '{Quality}': selectedGlobalQuality.value === 'hires' ? '24-96' : '16-44',
+    '{SampleRate}': '96000', '{BitDepth}': '24',
+    '{Format}': selectedGlobalFormat.value.toUpperCase(),
+    '{Format:lower}': selectedGlobalFormat.value.toLowerCase(),
+    '{Source}': 'Qobuz', '{ISRC}': 'GBUM71029604', '{MBTrackID}': '9f4e7d18-3c2b-4b5f-9a02-6d1f3b8c7e10',
+    '{MBReleaseID}': '1e0eee38-a9f6-49bf-84de-e53f85bc47b7',
+    '{Barcode}': '0724354265828', '{CatalogNumber}': 'CDP 7 46001 2',
+    '{Label}': 'EMI', '{ReleaseType}': 'Album', '{Media}': 'CD',
+    '{FirstLetter}': 'Q', '{FirstLetter:upper}': 'Q', '{ArtistInitial}': 'Q',
+    '{Composer}': 'Freddie Mercury', '{Work}': 'Bohemian Rhapsody',
+  }
+
+  for (const [key, val] of Object.entries(overrides)) {
+    path = path.replaceAll(key, val)
+  }
+
+  // El renderer retira los placeholders desconocidos; la vista previa no deja
+  // llaves literales que el fichero real nunca tendría.
+  return path.replace(/\{[^}]*\}/g, '')
+})
+
+const insertVariable = async (v: string) => {
+  try {
+    await copyText(v)
+  } catch {
+    toast.error(`Could not copy ${v}: type it by hand`)
+  }
+}
+
+// Las plantillas se guardan solas: con una pausa al teclear o al salir del
+// campo. Una plantilla inválida no llega a los ajustes compartidos, así que
+// otro guardado de carpetas no puede colarla.
+const TEMPLATE_SAVE_DELAY_MS = 600
+const templatesLoaded = ref(false)
+const templateError = ref<string | null>(null)
+let templateTimer: ReturnType<typeof setTimeout> | null = null
+
+function validateTemplate(name: string, value: string): string | null {
+  if (!value.trim()) return `${name} cannot be empty.`
+  if ((value.match(/\{/g)?.length ?? 0) !== (value.match(/\}/g)?.length ?? 0)) {
+    return `${name} has an unclosed “{”.`
+  }
+  if (value.split(/[\\/]/).includes('..')) return `${name} cannot contain “..”.`
+  return null
+}
+
+async function saveTemplates() {
+  if (templateTimer) clearTimeout(templateTimer)
+  templateTimer = null
+  if (!templatesLoaded.value) return
+  const folder = folderTemplate.value
+  const file = fileTemplate.value
+  const problem = validateTemplate('Folder template', folder)
+    ?? validateTemplate('File naming template', file)
+    ?? (/[\\/]/.test(file) ? 'File naming template cannot contain folders.' : null)
+  templateError.value = problem
+  if (problem) {
+    reportSaveError(problem)
+    return
+  }
+  const shared = downloadSettings.folderSettings
+  if (shared.folder_template === folder && shared.file_template === file) return
+  const previous = { folder: shared.folder_template, file: shared.file_template }
+  shared.folder_template = folder
+  shared.file_template = file
+  try {
+    await downloadSettings.saveFolderSettings()
+  } catch {
+    // El indicador de guardado ya muestra el error; se reintentará al editar.
+    shared.folder_template = previous.folder
+    shared.file_template = previous.file
+  }
+}
+
+watch([folderTemplate, fileTemplate], () => {
+  if (!templatesLoaded.value) return
+  if (templateTimer) clearTimeout(templateTimer)
+  templateTimer = setTimeout(saveTemplates, TEMPLATE_SAVE_DELAY_MS)
+})
+
+// Cambiar de pestaña antes de que venza la pausa no pierde lo escrito.
+onBeforeUnmount(() => {
+  if (templateTimer) void saveTemplates()
+})
+
+async function saveMaxPathLength() {
+  const value = Number(downloadSettings.folderSettings.max_path_length)
+  if (!Number.isInteger(value) || value < 64 || value > 1024) {
+    pathLengthError.value = 'Max path length must be a whole number between 64 and 1024.'
+    reportSaveError(pathLengthError.value)
+    return
+  }
+  pathLengthError.value = null
+  downloadSettings.folderSettings.max_path_length = value
+  await downloadSettings.saveFolderSettings().catch(() => {})
+}
+const pathLengthError = ref<string | null>(null)
+
+async function saveArtistSeparator() {
+  if (!downloadSettings.folderSettings.artist_separator) {
+    separatorError.value = 'Artist separator cannot be empty.'
+    reportSaveError(separatorError.value)
+    return
+  }
+  separatorError.value = null
+  await downloadSettings.saveFolderSettings().catch(() => {})
+}
+const separatorError = ref<string | null>(null)
+
+onMounted(async () => {
+  try {
+    await downloadSettings.loadSettings()
+    if (downloadSettings.folderSettings.folder_template) {
+      folderTemplate.value = downloadSettings.folderSettings.folder_template
+      fileTemplate.value = downloadSettings.folderSettings.file_template
+      syncPresetFromTemplates()
+    } else {
+      selectedPreset.value = 'Symfonium-optimized'
+    }
+    // Lo cargado no se vuelve a guardar: el guardado empieza con la primera
+    // edición.
+    await nextTick()
+    templatesLoaded.value = true
+    const qobuzPref = downloadSettings.getQualityForService('qobuz') || downloadSettings.qualityPreferences.value[0]
+    if (qobuzPref) {
+      selectedGlobalQuality.value = normalizeServiceQuality(qobuzPref.max_quality)
+      selectedGlobalFormat.value = qobuzPref.preferred_format || 'flac'
+    }
+  } catch (err) {
+    console.error('Failed to initialize folder settings:', err)
+  }
+})
+</script>

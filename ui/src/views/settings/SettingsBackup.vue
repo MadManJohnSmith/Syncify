@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-6">
     <!-- Export Card -->
-    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
+    <div id="backup-export" class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
       <div class="flex items-center gap-3">
         <div class="h-10 w-10 rounded-xl bg-accent-soft text-accent-ink flex items-center justify-center shrink-0">
           <span class="material-symbols-outlined text-[24px]">file_upload</span>
@@ -42,7 +42,7 @@
     </div>
 
     <!-- Import Card -->
-    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
+    <div id="backup-import" class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-4">
       <div class="flex items-center gap-3">
         <div class="h-10 w-10 rounded-xl bg-info/10 text-info flex items-center justify-center shrink-0">
           <span class="material-symbols-outlined text-[24px]">file_download</span>
@@ -152,7 +152,7 @@
     </div>
 
     <!-- Physical Library Integrity & Reconciliation Safety Gate (BR-03: friendly explanation) -->
-    <div class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-6">
+    <div id="backup-integrity" class="p-6 rounded-2xl bg-surface border border-line shadow-sm space-y-6">
       <div class="flex items-center justify-between gap-4">
         <div class="flex items-center gap-3">
           <div class="h-10 w-10 rounded-xl bg-warn/10 text-warn flex items-center justify-center shrink-0">

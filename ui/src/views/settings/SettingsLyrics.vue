@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-8">
-    <section class="space-y-4">
+    <section id="lyrics-sources" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Sources (Priority Order)</h3>
       <p class="text-sm text-ink-2">Manual search and automatic fetch try enabled sources in this order, subject to minimum sync level and language. Drag a row, or use its arrow buttons, to reorder.</p>
       <div v-if="lyricsSettings.isLoading.value" class="flex items-center gap-2 text-ink-2">
@@ -39,7 +39,7 @@
       </div>
     </section>
 
-    <section class="space-y-4">
+    <section id="lyrics-preferences" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Preferences</h3>
       <div class="space-y-4">
         <div>
@@ -67,7 +67,7 @@
       </div>
     </section>
     
-    <section class="space-y-4">
+    <section id="lyrics-storage" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Lyrics Storage</h3>
       <div>
         <label :for="`${formId}-storage-format`" class="block text-sm font-medium text-ink mb-2">Storage format</label>
@@ -104,7 +104,7 @@
       </p>
     </section>
 
-    <section class="space-y-4">
+    <section id="lyrics-tidal" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line flex items-center gap-2"><ServiceLogo service="tidal" size="md" />Tidal</h3>
       <BaseToggle
         title="Use Tidal's own lyrics when downloading from Tidal"
@@ -115,7 +115,7 @@
       />
     </section>
 
-    <section class="space-y-4">
+    <section id="lyrics-retry" class="space-y-4">
       <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Retry Behavior</h3>
       <BaseToggle
         title="Retry failed lookups"

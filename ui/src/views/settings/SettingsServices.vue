@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-8 animate-in fade-in duration-300">
-    <section class="space-y-4">
+    <section id="services-accounts" class="space-y-4">
        <div class="flex items-center justify-between pb-2 border-b border-line">
          <h3 class="text-lg font-semibold text-ink">Service Accounts</h3>
          <button 
@@ -212,7 +212,7 @@
        </div>
     </section>
 
-    <section class="space-y-4">
+    <section id="services-priority" class="space-y-4">
        <h3 class="text-lg font-semibold text-ink pb-2 border-b border-line">Download Priority</h3>
        <p class="text-sm text-ink-2">Syncify will try services in this order when downloading tracks. Drag a row, or use its arrow buttons, to reorder.</p>
        <div v-if="syncSettings.isLoading.value" class="flex items-center gap-2 text-ink-2">

@@ -73,22 +73,54 @@
         </button>
       </div>
       <nav v-if="visibleCategories.length > 0" class="settings-nav-list space-y-1" aria-label="Settings categories">
-      <button
-        v-for="item in visibleCategories"
-        :key="item.id"
-        type="button"
-        :aria-current="activeCategory === item.id ? 'page' : undefined"
-        @click="activeCategory = item.id"
-        :class="[
-          'settings-nav-item w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer',
-          activeCategory === item.id
-            ? 'bg-accent-soft text-accent-ink'
-            : 'text-ink-2 hover:bg-elevated hover:text-ink'
-        ]"
-      >
-        <AppIcon :name="item.icon" size="md" :active="activeCategory === item.id" />
-        {{ item.name }}
-      </button>
+        <div
+          v-for="item in visibleCategories"
+          :key="item.id"
+          class="settings-nav-group space-y-1"
+        >
+          <button
+            type="button"
+            :aria-current="activeCategory === item.id ? 'page' : undefined"
+            :data-testid="`settings-category-${item.id}`"
+            @click="selectCategory(item.id)"
+            :class="[
+              'settings-nav-item w-full flex items-center gap-3 px-3 h-9 text-sm font-medium rounded-[8px] transition-colors cursor-pointer text-left',
+              activeCategory === item.id
+                ? 'bg-accent-soft text-accent-ink border border-accent/30'
+                : 'text-ink-2 hover:bg-elevated hover:text-ink border border-transparent'
+            ]"
+          >
+            <AppIcon :name="item.icon" size="md" :active="activeCategory === item.id" />
+            <span class="truncate">{{ item.name }}</span>
+          </button>
+          <div
+            v-if="normalizedSearch && matchingSectionsByCategory[item.id]?.length"
+            class="settings-nav-sections pl-3 space-y-0.5"
+            :data-testid="`settings-section-matches-${item.id}`"
+          >
+            <button
+              v-for="section in matchingSectionsByCategory[item.id]"
+              :key="section.id"
+              type="button"
+              :data-testid="`settings-section-jump-${section.id}`"
+              :class="[
+                'settings-nav-section w-full flex items-center justify-between gap-2 pl-3 pr-2.5 py-1 rounded-r-[8px] text-xs transition-colors cursor-pointer text-left',
+                activeCategory === item.id && activeSectionId === section.id
+                  ? 'border-l-2 border-accent bg-accent-soft/70 text-accent-ink font-medium'
+                  : 'border-l border-control text-ink-2 hover:text-ink hover:bg-elevated'
+              ]"
+              @click="jumpToSection(item.id, section.id)"
+            >
+              <span class="truncate">{{ section.label }}</span>
+              <AppIcon
+                v-if="activeCategory === item.id && activeSectionId === section.id"
+                :name="ICONS.nav.breadcrumb"
+                size="xs"
+                class="shrink-0 text-accent-ink"
+              />
+            </button>
+          </div>
+        </div>
       </nav>
       <div
         v-else
@@ -108,7 +140,7 @@
     </div>
 
     <!-- Settings Content Panel -->
-    <div class="settings-main flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
+    <div ref="settingsMainRef" class="settings-main flex-1 rounded-xl border border-line bg-surface overflow-y-auto custom-scrollbar fluid-panel-pad">
       <div class="mx-auto space-y-8 max-w-4xl">
         
         <!-- Headers for Active Category -->
@@ -145,7 +177,8 @@
                para no tocar la composición de #434. -->
           <SettingsLyricsCredentials v-if="activeCategory === 'lyrics'" />
           <SettingsProcessing v-if="activeCategory === 'processing'" />
-          <SettingsDownloads v-if="activeCategory === 'folders'" />
+          <SettingsDownloads v-if="activeCategory === 'downloads'" />
+          <SettingsFolders v-if="activeCategory === 'folders'" />
           <SettingsSync v-if="activeCategory === 'sync'" />
           <SettingsScrobbling v-if="activeCategory === 'scrobbling'" />
           <SettingsBackup v-if="activeCategory === 'backup'" />
@@ -174,10 +207,12 @@ import { ICONS } from '@/design/icons'
 import {
   SETTINGS_CATEGORIES,
   SETTINGS_CATEGORY_GROUPS,
-  type SettingsCategory,
+  getMatchingSections,
+  matchesCategorySearch,
   type SettingsCategoryGroup,
+  type SettingsSection,
 } from './settings/settingsCategories'
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { useRouteQuery } from '@/composables/useRouteQuery'
@@ -195,6 +230,7 @@ import SettingsMetadata from './settings/SettingsMetadata.vue'
 import SettingsSync from './settings/SettingsSync.vue'
 import SettingsScrobbling from './settings/SettingsScrobbling.vue'
 import SettingsDownloads from './settings/SettingsDownloads.vue'
+import SettingsFolders from './settings/SettingsFolders.vue'
 import SettingsQuality from './settings/SettingsQuality.vue'
 import SettingsGeneral from './settings/SettingsGeneral.vue'
 import SettingsAppearance from './settings/SettingsAppearance.vue'
@@ -259,12 +295,11 @@ const settingsCategories = SETTINGS_CATEGORIES
 const activeGroup = ref<CategoryGroup>('all')
 const searchQuery = ref('')
 const normalizedSearch = computed(() => searchQuery.value.trim().toLowerCase())
-
-function matchesCategorySearch(category: SettingsCategory, query: string): boolean {
-  if (category.name.toLowerCase().includes(query)) return true
-  if (category.desc.toLowerCase().includes(query)) return true
-  return category.keywords.some(kw => kw.toLowerCase().includes(query))
-}
+const settingsMainRef = ref<HTMLElement | null>(null)
+const activeSectionId = ref<string | null>(null)
+let highlightedSectionEl: HTMLElement | null = null
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
+const SECTION_HIGHLIGHT_MS = 2400
 
 const visibleCategories = computed(() => {
   const query = normalizedSearch.value
@@ -276,19 +311,83 @@ const visibleCategories = computed(() => {
     : settingsCategories.filter(c => c.group === activeGroup.value)
 })
 
+const matchingSectionsByCategory = computed<Record<string, SettingsSection[]>>(() => {
+  const query = normalizedSearch.value
+  if (!query) return {}
+  const map: Record<string, SettingsSection[]> = {}
+  for (const category of visibleCategories.value) {
+    const matches = getMatchingSections(category, query)
+    if (matches.length > 0) {
+      map[category.id] = matches
+    }
+  }
+  return map
+})
+
 const initialCategory = typeof route?.query?.tab === 'string' 
   ? route.query.tab 
   : (typeof route?.query?.category === 'string' ? route.query.category : 'general')
 
 const activeCategory = ref(settingsCategories.some(c => c.id === initialCategory) ? initialCategory : 'general')
 
+function clearSectionHighlight() {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+  if (highlightedSectionEl) {
+    highlightedSectionEl.classList.remove('settings-section-highlighted')
+    highlightedSectionEl = null
+  }
+}
+
+function selectCategory(categoryId: string) {
+  activeCategory.value = categoryId
+  activeSectionId.value = null
+  clearSectionHighlight()
+}
+
+async function jumpToSection(categoryId: string, sectionId: string) {
+  activeCategory.value = categoryId
+  activeSectionId.value = sectionId
+  clearSectionHighlight()
+  await nextTick()
+  const root = settingsMainRef.value
+  const escapedId = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(sectionId)
+    : sectionId.replace(/[^a-zA-Z0-9_-]/g, '\\$&')
+  const target = (root?.querySelector(`#${escapedId}`) ?? document.getElementById(sectionId)) as HTMLElement | null
+  if (!target) return
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+  target.classList.add('settings-section-highlighted')
+  highlightedSectionEl = target
+  highlightTimer = setTimeout(() => {
+    target.classList.remove('settings-section-highlighted')
+    if (highlightedSectionEl === target) {
+      highlightedSectionEl = null
+    }
+    highlightTimer = null
+  }, SECTION_HIGHLIGHT_MS)
+}
+
 function clearSearch() {
   searchQuery.value = ''
+  activeSectionId.value = null
+  clearSectionHighlight()
 }
 
 watch(visibleCategories, (next) => {
   if (next.length > 0 && !next.some(c => c.id === activeCategory.value)) {
     activeCategory.value = next[0].id
+  }
+})
+
+watch(normalizedSearch, (query) => {
+  if (!query) {
+    activeSectionId.value = null
+    clearSectionHighlight()
   }
 })
 
@@ -355,12 +454,30 @@ onMounted(async () => {
   resetSaveStatus()
   await loadAllSettings()
 })
+
+onBeforeUnmount(() => {
+  clearSectionHighlight()
+})
 </script>
 
 <style scoped>
 .settings-search-input::-webkit-search-cancel-button {
   -webkit-appearance: none;
   appearance: none;
+}
+
+.settings-main :deep([id]) {
+  scroll-margin-top: 1rem;
+  transition: box-shadow 0.25s ease, background-color 0.25s ease, border-color 0.25s ease;
+}
+
+.settings-main :deep(.settings-section-highlighted) {
+  border-radius: 0.75rem;
+  padding: 1rem;
+  margin-left: -1rem;
+  margin-right: -1rem;
+  background-color: color-mix(in srgb, var(--accent) 6%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent);
 }
 
 /* X-45: collapse sidebar categories into a scrollable horizontal strip on narrow panes. */
@@ -393,6 +510,26 @@ onMounted(async () => {
 
   .settings-nav-list > * {
     margin-top: 0;
+  }
+
+  .settings-nav-group {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: var(--space-1);
+    flex-shrink: 0;
+  }
+
+  .settings-nav-sections {
+    display: flex;
+    flex-direction: row;
+    padding-left: 0;
+    gap: var(--space-1);
+  }
+
+  .settings-nav-section {
+    width: auto;
+    white-space: nowrap;
   }
 
   .settings-nav-item {

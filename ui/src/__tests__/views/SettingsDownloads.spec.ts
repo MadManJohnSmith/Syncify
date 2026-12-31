@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsDownloads from '../../views/settings/SettingsDownloads.vue'
+import SettingsFolders from '../../views/settings/SettingsFolders.vue'
 import { mockInvoke, resetMocks } from '../setup'
 import { invoke } from '@tauri-apps/api/core'
 
@@ -99,7 +100,7 @@ describe('SettingsDownloads.vue', () => {
   })
 
   it('offers only presets whose variables the renderer substitutes', async () => {
-    const wrapper = mount(SettingsDownloads)
+    const wrapper = mount(SettingsFolders)
     await flushPromises()
 
     const presetSelect = wrapper.find('[data-testid="preset-template-select"]')
@@ -118,7 +119,7 @@ describe('SettingsDownloads.vue', () => {
   })
 
   it('substitutes extended template variables and flags unsupported ones', async () => {
-    const wrapper = mount(SettingsDownloads)
+    const wrapper = mount(SettingsFolders)
     await flushPromises()
 
     await wrapper.find('[data-testid="folder-template-input"]').setValue('{Quality}/{AlbumArtist}/{Album}')
@@ -198,7 +199,7 @@ describe('SettingsDownloads.vue', () => {
   })
 
   it('autosaves a template on blur and never saves an invalid one (#782)', async () => {
-    const wrapper = mount(SettingsDownloads)
+    const wrapper = mount(SettingsFolders)
     await flushPromises()
     const writes = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === 'update_folder_settings')
     // Cargar la pestaña no escribe nada.
@@ -221,7 +222,7 @@ describe('SettingsDownloads.vue', () => {
   })
 
   it('saves a typed template after a pause without leaving the field (#782)', async () => {
-    const wrapper = mount(SettingsDownloads)
+    const wrapper = mount(SettingsFolders)
     await flushPromises()
     vi.mocked(invoke).mockClear()
     vi.useFakeTimers()

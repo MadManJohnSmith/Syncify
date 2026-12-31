@@ -13,7 +13,7 @@
       </div>
       <div v-else class="space-y-6">
         <!-- Audio Output Device -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-output-device" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-start justify-between gap-3 pb-2 border-b border-line">
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
@@ -82,7 +82,7 @@
              matriz. -->
 
         <!-- Embed Settings -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-embedding" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-line">
             <h4 class="text-sm font-semibold text-ink">Embedding & Tags</h4>
             <span class="text-[11px] text-ink-2">Physical metadata inside the audio</span>
@@ -109,7 +109,7 @@
         </div>
 
         <!-- ReplayGain Settings -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-replaygain" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
@@ -181,7 +181,7 @@
              aplica las columnas replaygain_* de tracks; el motor AGC (#139)
              nivela midiendo el audio. El modo es único: AGC y ReplayGain son
              excluyentes. -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-playback-gain" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
@@ -241,7 +241,7 @@
         <!-- P09b (#428): EQ paramétrico. El motor de #427 aplica la cascada
              a local y stream; aquí solo se editan las bandas y se persisten
              a través del composable (la vista nunca llama a `invoke`). -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-equalizer" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-start justify-between gap-3 pb-2 border-b border-line">
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
@@ -379,7 +379,7 @@
 
         <!-- P06b (#414): crossfade entre pistas. El motor (#407) solo conoce
              la duración de la mezcla; 0 s deja la reproducción gapless. -->
-        <div class="p-4 bg-surface rounded-xl border border-line space-y-4">
+        <div id="processing-crossfade" class="p-4 bg-surface rounded-xl border border-line space-y-4">
           <div class="flex items-center justify-between pb-2 border-b border-line">
             <div>
               <h4 class="text-sm font-semibold text-ink flex items-center gap-2">
