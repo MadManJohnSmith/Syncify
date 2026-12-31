@@ -10,6 +10,7 @@ recalcular tras ellas. Una poda que baje el recuento obliga a bajar BASELINE en
 el mismo PR; subirlo exige justificarlo en la revision.
 """
 
+import functools
 import re
 import unittest
 from pathlib import Path
@@ -173,44 +174,60 @@ def count_inner_production_allows(text: str) -> int:
     return sum(len(lints) for is_inner, lints in iter_allow_attributes(cleaned) if is_inner)
 
 
-def _rust_production_files() -> list[Path]:
+@functools.lru_cache(maxsize=1)
+def _masked_rust_production_files() -> tuple[tuple[Path, str], ...]:
     roots = [REPO_ROOT / "src-tauri" / "src", *sorted(REPO_ROOT.glob("crates/*/src"))]
-    files = []
+    masked_files: list[tuple[Path, str]] = []
     for root in roots:
         for path in sorted(root.rglob("*.rs")):
             relative = path.relative_to(root)
             if TEST_FILE_NAMES.search(path.name) or TEST_DIRS & set(relative.parts[:-1]):
                 continue
-            files.append(path)
+            masked_files.append((path, mask_rust(path.read_text(encoding="utf-8"))))
     # `#[cfg(test)] mod nombre;` declara un modulo de test en otro fichero.
     test_modules = set()
-    for path in files:
-        for match in CFG_TEST_OUT_OF_LINE_MOD.finditer(mask_rust(path.read_text(encoding="utf-8"))):
+    for path, masked in masked_files:
+        for match in CFG_TEST_OUT_OF_LINE_MOD.finditer(masked):
             test_modules.add((path.parent, match.group(1)))
-    return [
-        path
-        for path in files
+    return tuple(
+        (path, masked)
+        for path, masked in masked_files
         if (path.parent, path.stem) not in test_modules
         and (path.parent.parent, path.parent.name) not in test_modules
-    ]
+    )
+
+
+def _rust_production_files() -> list[Path]:
+    return [path for path, _ in _masked_rust_production_files()]
+
+
+@functools.lru_cache(maxsize=1)
+def _production_allow_site_tables() -> tuple[
+    tuple[tuple[str, int], ...], tuple[tuple[str, int], ...]
+]:
+    all_sites: list[tuple[str, int]] = []
+    inner_sites: list[tuple[str, int]] = []
+    for path, masked in _masked_rust_production_files():
+        if INNER_CFG_TEST.search(masked):
+            continue
+        cleaned = strip_cfg_test_items(masked)
+        attrs = iter_allow_attributes(cleaned)
+        total = sum(len(lints) for _, lints in attrs)
+        inner = sum(len(lints) for is_inner, lints in attrs if is_inner)
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        if total:
+            all_sites.append((rel, total))
+        if inner:
+            inner_sites.append((rel, inner))
+    return tuple(all_sites), tuple(inner_sites)
 
 
 def _production_allow_sites() -> list[tuple[str, int]]:
-    sites = []
-    for path in _rust_production_files():
-        count = count_production_allows(path.read_text(encoding="utf-8"))
-        if count:
-            sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
-    return sites
+    return list(_production_allow_site_tables()[0])
 
 
 def _inner_production_allow_sites() -> list[tuple[str, int]]:
-    sites = []
-    for path in _rust_production_files():
-        count = count_inner_production_allows(path.read_text(encoding="utf-8"))
-        if count:
-            sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
-    return sites
+    return list(_production_allow_site_tables()[1])
 
 
 # --- Ratchet 2: `toContain(` con texto literal en specs de vistas -------------

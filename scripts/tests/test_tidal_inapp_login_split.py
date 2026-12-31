@@ -136,7 +136,8 @@ class TidalInAppLoginSplitTests(unittest.TestCase):
             return 2, {}
 
         auth._get_auth_status = always_pending
-        result = tidal_auth.tidal_login_poll(DEVICE_CODE, auth, timeout_seconds=0.05)
+        with patch.object(tidal_auth.asyncio, "sleep", AsyncMock()):
+            result = tidal_auth.tidal_login_poll(DEVICE_CODE, auth, timeout_seconds=0.05)
         self.assertEqual(result["status"], "error")
         self.assertEqual(result["message"], "Authorization timed out")
 
