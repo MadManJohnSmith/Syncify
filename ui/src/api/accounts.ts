@@ -8,7 +8,7 @@ import { invokeCommand } from './tauri';
 
 export const debugDeezerCookieProbe = (): Promise<string> =>
     invokeCommand('debug_deezer_cookie_probe');
-import { asArray, asNumber, asRecord, asString, maskEmail, optionalBoolean, optionalString } from './normalize';
+import { asArray, asNumber, asRecord, asString, maskEmail, normalizeImportResult, optionalBoolean, optionalString } from './normalize';
 import type {
     Service,
     Account,
@@ -25,18 +25,6 @@ import type {
     AccountPause,
     AccountPauseReason,
 } from './types';
-
-/**
- * Normalize an ImportResult so counts default to 0 and errors is always an array.
- */
-function normalizeImportResult(raw: unknown): ImportResult {
-    const rec = asRecord(raw);
-    return {
-        imported: asNumber(rec?.imported),
-        skipped: asNumber(rec?.skipped),
-        errors: Array.isArray(rec?.errors) ? (rec.errors as string[]) : [],
-    };
-}
 
 // ==============================================
 // SERVICES

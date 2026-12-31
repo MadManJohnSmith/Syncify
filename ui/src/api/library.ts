@@ -10,7 +10,7 @@ import { recordFavorite } from '@/composables/favoriteState';
 import { formatActionError } from '@/composables/useActionError';
 import { enqueueDownloads } from './downloadEnqueue';
 import { displayPlaylistName } from '@/utils/playlistCatalog';
-import { asArray, asNumber, asString, asRecord, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
+import { asArray, asNumber, asString, asRecord, normalizeQualityPreference, pick, pickArray, pickNumber, optionalNumber, optionalString } from './normalize';
 import type { LibraryTrack, LibraryPage, LibraryStats, Playlist, SearchResult, AlbumDetail, ArtistDetail, TopArtist, TopGenre, QualityBucket, TrackSourceAvailability, QueueTrack } from './types';
 import type {
     LibraryQuery,
@@ -1417,26 +1417,7 @@ export interface QueueReconciliationReport {
     breakdown_by_reason: Record<string, number>;
 }
 
-/**
- * Map quality settings to canonical SQLite CHECK values ('hires', 'lossless', 'high', 'any')
- */
-export function normalizeQualityPreference(quality?: string): string | undefined {
-    if (!quality) return undefined;
-    const s = quality.trim().toLowerCase();
-    if (s === 'hi_res_lossless' || s === 'hires' || s === 'hi_res' || s === 'hi-res' || s === 'hires_lossless') {
-        return 'hires';
-    }
-    if (s === 'lossless' || s === 'cd' || s === 'flac') {
-        return 'lossless';
-    }
-    if (s === 'high' || s === '320' || s === '320kbps' || s === 'aac' || s === 'mp3') {
-        return 'high';
-    }
-    if (s === 'any' || s === 'best' || s === 'auto') {
-        return 'any';
-    }
-    return undefined;
-}
+export { normalizeQualityPreference };
 
 /**
  * Reconcile queue state with preflight and runtime execution stats (S176Q)

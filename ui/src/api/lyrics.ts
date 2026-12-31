@@ -5,7 +5,7 @@
  */
 
 import { invokeCommand } from './tauri';
-import { asArray, asNumber, asRecord, asString } from './normalize';
+import { asArray, asNumber, asNumberArray, asRecord, asString } from './normalize';
 import type {
     BatchDeleteLyricsResult,
     BatchDeleteTrackError,
@@ -404,12 +404,6 @@ export interface LyricsQualityReport {
     invalid_timestamp_track_ids: number[];
     missing_timestamp_track_ids: number[];
     not_embedded_track_ids: number[];
-}
-
-function asNumberArray(raw: unknown): number[] {
-    return asArray<unknown>(raw).filter(
-        (value): value is number => typeof value === 'number' && Number.isFinite(value),
-    );
 }
 
 /**

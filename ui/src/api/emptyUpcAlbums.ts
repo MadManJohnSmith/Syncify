@@ -7,7 +7,7 @@
  */
 
 import { invokeCommand } from './tauri';
-import { asArray, asNumber, asRecord, asString } from './normalize';
+import { asArray, asNumber, asRecord, asString, nullableString } from './normalize';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
 export type EmptyUpcAlbumClass = 'linkable' | 'ambiguous' | 'no_twin';
@@ -34,10 +34,6 @@ export interface EmptyUpcAlbumList {
     totalPending: number;
     decided: EmptyUpcAlbum[];
     decidedCount: number;
-}
-
-function nullableString(value: unknown): string | null {
-    return typeof value === 'string' ? value : null;
 }
 
 function normalizeRef(raw: unknown): EmptyUpcAlbumRef {
