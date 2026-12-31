@@ -60,6 +60,13 @@
         <!-- Body -->
         <div ref="resultsContainerRef" class="page-body relative flex-1 min-h-0 overflow-y-auto" @scroll="onResultsScroll">
           <div
+            v-if="combobox.isExpanded.value"
+            v-bind="combobox.listboxAttrs.value"
+            aria-label="Search results"
+            class="sr-only"
+          ></div>
+
+          <div
             v-if="activeTab === 'library'"
             :id="segmentedPanelId('search-scope', 'library')"
             role="tabpanel"
@@ -107,23 +114,25 @@
 
             <!-- Grouped results list -->
             <div v-else class="space-y-4 pb-2">
-              <div
-                v-if="combobox.isExpanded.value"
-                v-bind="combobox.listboxAttrs.value"
-                aria-label="Search results"
-                class="sr-only"
-              ></div>
-
               <!-- Artists -->
               <section
                 v-if="artists.length > 0 || artistsError"
                 class="space-y-2"
                 data-testid="search-section-artists"
               >
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-2">
                   <h2 class="text-title-md text-ink" data-testid="search-artists-count">
                     Artists<template v-if="artists.length > 0"> ({{ artists.length < artistsTotal ? `${artists.length} of ${artistsTotal}` : artists.length }})</template>
                   </h2>
+                  <button
+                    v-if="artists.length > 0 && artists.length < artistsTotal"
+                    type="button"
+                    class="text-xs font-medium text-accent-ink hover:underline target-min inline-flex items-center gap-1 shrink-0"
+                    data-testid="search-artists-view-all"
+                    @click="viewAllInLibrary('artists')"
+                  >
+                    View all in Library →
+                  </button>
                 </div>
                 <ShellBanner
                   v-if="artistsError"
@@ -154,6 +163,17 @@
                     </span>
                   </button>
                 </div>
+                <div v-if="artists.length > 0 && artists.length < artistsTotal" class="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--compact target-min"
+                    data-testid="search-artists-load-more"
+                    :disabled="isLoadingMoreArtists"
+                    @click="loadMoreArtists"
+                  >
+                    {{ isLoadingMoreArtists ? 'Loading…' : `Load more (${artistsTotal - artists.length} left)` }}
+                  </button>
+                </div>
               </section>
 
               <!-- Albums -->
@@ -162,10 +182,19 @@
                 class="space-y-2"
                 data-testid="search-section-albums"
               >
-                <div class="flex items-center justify-between">
+                <div class="flex items-center justify-between gap-2">
                   <h2 class="text-title-md text-ink" data-testid="search-albums-count">
                     Albums<template v-if="albums.length > 0"> ({{ albums.length < albumsTotal ? `${albums.length} of ${albumsTotal}` : albums.length }})</template>
                   </h2>
+                  <button
+                    v-if="albums.length > 0 && albums.length < albumsTotal"
+                    type="button"
+                    class="text-xs font-medium text-accent-ink hover:underline target-min inline-flex items-center gap-1 shrink-0"
+                    data-testid="search-albums-view-all"
+                    @click="viewAllInLibrary('albums')"
+                  >
+                    View all in Library →
+                  </button>
                 </div>
                 <ShellBanner
                   v-if="albumsError"
@@ -197,6 +226,17 @@
                         {{ album.trackCount }} {{ album.trackCount === 1 ? 'track' : 'tracks' }}
                       </span>
                     </span>
+                  </button>
+                </div>
+                <div v-if="albums.length > 0 && albums.length < albumsTotal" class="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    class="btn btn--secondary btn--compact target-min"
+                    data-testid="search-albums-load-more"
+                    :disabled="isLoadingMoreAlbums"
+                    @click="loadMoreAlbums"
+                  >
+                    {{ isLoadingMoreAlbums ? 'Loading…' : `Load more (${albumsTotal - albums.length} left)` }}
                   </button>
                 </div>
               </section>
@@ -352,6 +392,8 @@
               :section="albumTrackSection"
               :loading="detailLoading"
               :error="detailError"
+              :selected-index="selectedIndex"
+              :option-attrs="combobox.optionAttrs"
               @close="closeCatalogDetail"
               @play="playDetailTrack"
               @queue="queueDetailTrack"
@@ -370,6 +412,8 @@
               :section="artistAlbumSection"
               :loading="detailLoading"
               :error="detailError"
+              :selected-index="selectedIndex"
+              :option-attrs="combobox.optionAttrs"
               @close="closeCatalogDetail"
               @open-album="openAlbumFromArtist"
             />
@@ -382,6 +426,8 @@
               :error="catalogError"
               :query="searchQuery"
               :account-labels="accountLabels"
+              :selected-index="selectedIndex"
+              :option-attrs="combobox.optionAttrs"
               @play="playCatalogTrack"
               @queue="queueCatalogTrack"
               @download="downloadCatalogTrack"
@@ -396,7 +442,7 @@
         <!-- Keyboard hints footer -->
         <div class="page-gutter py-2 bg-shell border-t border-line flex items-center justify-between text-xs text-ink-2 shrink-0">
           <span v-if="activeTab === 'library'">↑↓ to select · Enter to open or play · Shift+Enter to show in Library</span>
-          <span v-else>Click artist or album to browse</span>
+          <span v-else>↑↓ to select · Enter to open or play</span>
           <span>Esc to close</span>
         </div>
         <ContextMenu
@@ -431,6 +477,8 @@ import {
 import { getAccounts } from '@/api/accounts'
 import { downloadQualityLabelForCaps, getGlobalMaxQuality, getQualityPreferences } from '@/api/settings'
 import { useToast } from '@/composables/useToast'
+import { formatActionError } from '@/composables/useActionError'
+import { LIBRARY_TABS, LIBRARY_URL_KEYS, type LibraryTabId } from '@/composables/libraryUrlState'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
@@ -552,6 +600,7 @@ const localSearchError = computed<string | null>(() => {
 })
 
 const catalogResponse = ref<CatalogSearchResponse | null>(null)
+const catalogResultsQuery = ref('')
 const catalogLoading = ref(false)
 const catalogError = ref<string | null>(null)
 let catalogRequestId = 0
@@ -600,8 +649,8 @@ async function downloadTrack(track: LibraryTrack) {
     const refusal = enqueueRefusal(res)
     if (refusal) toast.warning('Not queued', `${track.title}: ${refusal}`)
     else toast.success('Queued for download', track.title)
-  } catch (error: any) {
-    const errStr = String(error?.message || error || '')
+  } catch (error: unknown) {
+    const errStr = formatActionError(error, 'Could not queue download.')
     if (errStr.includes('SourceIdentityMissing')) {
       toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`)
     } else {
@@ -614,6 +663,7 @@ function switchTab(tab: SearchTab) {
   if (activeTab.value === tab) return
   activeTab.value = tab
   resetCatalogDetail()
+  selectedIndex.value = activeOptionsCount.value > 0 ? 0 : -1
   if (tab === 'providers') void ensureAccountsLoaded()
 
   const query = searchQuery.value.trim()
@@ -621,7 +671,7 @@ function switchTab(tab: SearchTab) {
   if (tab === 'library') {
     // X-04: se vuelve a buscar si los resultados son de otra consulta.
     if (!hasAnyLocalResults.value || resultsQuery.value !== query) void performSearch(query)
-  } else if (!catalogResponse.value || catalogResponse.value.query !== query) {
+  } else if (!catalogResponse.value || catalogResultsQuery.value !== query) {
     void performCatalogSearch(query)
   }
 }
@@ -637,11 +687,13 @@ function resetCatalogDetail() {
 
 function closeCatalogDetail() {
   resetCatalogDetail()
+  selectedIndex.value = providerOptions.value.length > 0 ? 0 : -1
 }
 
 function resetProviderSearch() {
   catalogRequestId += 1
   catalogResponse.value = null
+  catalogResultsQuery.value = ''
   catalogError.value = null
   catalogDownloadError.value = null
   catalogLoading.value = false
@@ -655,14 +707,19 @@ async function performCatalogSearch(query: string) {
   catalogLoading.value = true
   catalogError.value = null
   catalogResponse.value = null
+  catalogResultsQuery.value = ''
   resetCatalogDetail()
   try {
     const result = await catalogSearchProviders(trimmed)
     if (requestId !== catalogRequestId) return
     catalogResponse.value = result
+    catalogResultsQuery.value = trimmed
+    if (activeTab.value === 'providers') {
+      selectedIndex.value = providerOptions.value.length > 0 ? 0 : -1
+    }
   } catch (error) {
     if (requestId !== catalogRequestId) return
-    catalogError.value = String(error)
+    catalogError.value = formatActionError(error, 'Could not search catalog providers.')
   } finally {
     if (requestId === catalogRequestId) catalogLoading.value = false
   }
@@ -682,9 +739,12 @@ async function loadAlbumTracks(album: CatalogAlbum, provider: CatalogProviderSea
     const section = await catalogAlbumTracks(provider.provider, album.title, album.artist)
     if (requestId !== detailRequestId) return
     albumTrackSection.value = section
+    if (activeTab.value === 'providers') {
+      selectedIndex.value = providerOptions.value.length > 0 ? 0 : -1
+    }
   } catch (error) {
     if (requestId !== detailRequestId) return
-    detailError.value = String(error)
+    detailError.value = formatActionError(error, 'Could not load album tracks.')
   } finally {
     if (requestId === detailRequestId) detailLoading.value = false
   }
@@ -699,9 +759,12 @@ async function loadArtistAlbums(name: string, provider: CatalogProviderSearch) {
     const section = await catalogArtistAlbums(provider.provider, name)
     if (requestId !== detailRequestId) return
     artistAlbumSection.value = section
+    if (activeTab.value === 'providers') {
+      selectedIndex.value = providerOptions.value.length > 0 ? 0 : -1
+    }
   } catch (error) {
     if (requestId !== detailRequestId) return
-    detailError.value = String(error)
+    detailError.value = formatActionError(error, 'Could not load artist albums.')
   } finally {
     if (requestId === detailRequestId) detailLoading.value = false
   }
@@ -782,7 +845,7 @@ async function playCatalogTrack(
   try {
     await player.playProviderItem(item)
   } catch (error) {
-    toast.error('Could not play from catalog', String(error))
+    toast.error('Could not play from catalog', formatActionError(error, 'Could not play this catalog track.'))
   }
 }
 
@@ -804,7 +867,7 @@ async function queueCatalogTrack(
       track.title,
     )
   } catch (error) {
-    toast.error('Could not queue from catalog', String(error))
+    toast.error('Could not queue from catalog', formatActionError(error, 'Could not add this catalog track to the queue.'))
   }
 }
 
@@ -855,7 +918,7 @@ async function ensureAccountsLoaded(): Promise<void> {
 
 /** El prefijo tipado viene del comando; el texto humano se compone aquí. */
 function downloadErrorMessage(error: unknown): string {
-  const raw = typeof error === 'string' ? error : (error as any)?.message ?? String(error)
+  const raw = formatActionError(error, 'Could not start download.')
   if (raw.includes('NotEntitled')) {
     return 'This provider account has no streaming entitlement, so the download was not queued.'
   }
@@ -1035,12 +1098,15 @@ function resetLocalResults() {
   artists.value = []
   artistsTotal.value = 0
   artistsError.value = null
+  isLoadingMoreArtists.value = false
   albums.value = []
   albumsTotal.value = 0
   albumsError.value = null
+  isLoadingMoreAlbums.value = false
   tracks.value = []
   tracksTotal.value = 0
   tracksError.value = null
+  isLoadingMore.value = false
 }
 
 function clearSearch() {
@@ -1102,6 +1168,8 @@ let libraryRequestId = 0
 const resultsQuery = ref('')
 const tracksTotal = ref(0)
 const isLoadingMore = ref(false)
+const isLoadingMoreArtists = ref(false)
+const isLoadingMoreAlbums = ref(false)
 /** Loaded rows a capped refresh did not re-read; they refresh when they show. */
 let staleTrackIds = new Set<number>()
 
@@ -1143,19 +1211,19 @@ async function refreshStaleTracks() {
   }
 }
 
-function localArtistQuery(query: string) {
+function localArtistQuery(query: string, offset = 0, limit = LOCAL_ENTITY_LIMIT) {
   return {
     text: query,
     serviceIds: [],
     accountIds: [],
     sort: 'name' as const,
     direction: 'asc' as const,
-    offset: 0,
-    limit: LOCAL_ENTITY_LIMIT,
+    offset,
+    limit,
   }
 }
 
-function localAlbumQuery(query: string) {
+function localAlbumQuery(query: string, offset = 0, limit = LOCAL_ENTITY_LIMIT) {
   return {
     text: query,
     serviceIds: [],
@@ -1163,9 +1231,18 @@ function localAlbumQuery(query: string) {
     coverage: [],
     sort: 'title' as const,
     direction: 'asc' as const,
-    offset: 0,
-    limit: LOCAL_ENTITY_LIMIT,
+    offset,
+    limit,
   }
+}
+
+function syncTrackVirtualWindow() {
+  void nextTick(() => {
+    const el = resultsContainerRef.value
+    if (el && activeTab.value === 'library') {
+      handleVirtualScroll({ target: el } as unknown as Event)
+    }
+  })
 }
 
 async function performSearch(rawQuery: string) {
@@ -1177,6 +1254,9 @@ async function performSearch(rawQuery: string) {
   artistsError.value = null
   albumsError.value = null
   tracksError.value = null
+  isLoadingMoreArtists.value = false
+  isLoadingMoreAlbums.value = false
+  isLoadingMore.value = false
   try {
     const [tracksRes, albumsRes, artistsRes] = await Promise.allSettled([
       searchTracks(query, 0, SEARCH_PAGE),
@@ -1192,7 +1272,7 @@ async function performSearch(rawQuery: string) {
       console.error('Artist search failed:', artistsRes.reason)
       artists.value = []
       artistsTotal.value = 0
-      artistsError.value = String(artistsRes.reason)
+      artistsError.value = formatActionError(artistsRes.reason, 'Could not search artists.')
     }
 
     if (albumsRes.status === 'fulfilled') {
@@ -1202,7 +1282,7 @@ async function performSearch(rawQuery: string) {
       console.error('Album search failed:', albumsRes.reason)
       albums.value = []
       albumsTotal.value = 0
-      albumsError.value = String(albumsRes.reason)
+      albumsError.value = formatActionError(albumsRes.reason, 'Could not search albums.')
     }
 
     if (tracksRes.status === 'fulfilled') {
@@ -1212,7 +1292,7 @@ async function performSearch(rawQuery: string) {
       console.error('Search failed:', tracksRes.reason)
       tracks.value = []
       tracksTotal.value = 0
-      tracksError.value = String(tracksRes.reason)
+      tracksError.value = formatActionError(tracksRes.reason, 'Could not search tracks.')
     }
 
     staleTrackIds = new Set()
@@ -1221,6 +1301,70 @@ async function performSearch(rawQuery: string) {
     resetVirtualScroll()
   } finally {
     if (requestId === libraryRequestId) isLoading.value = false
+  }
+}
+
+async function loadMoreArtists() {
+  const query = resultsQuery.value
+  if (!query || isLoadingMoreArtists.value || artists.value.length >= artistsTotal.value) return
+  const requestId = libraryRequestId
+  const selectedKey = localOptions.value[selectedIndex.value]?.key
+  isLoadingMoreArtists.value = true
+  artistsError.value = null
+  try {
+    const result = await queryLibraryArtists(localArtistQuery(query, artists.value.length, LOCAL_ENTITY_LIMIT))
+    if (requestId !== libraryRequestId) return
+    const incoming = result?.artists ?? []
+    const seen = new Set(artists.value.map(a => a.artistId))
+    artists.value = [...artists.value, ...incoming.filter(a => !seen.has(a.artistId))]
+    if (incoming.length === 0) {
+      artistsTotal.value = artists.value.length
+    } else if (typeof result?.total === 'number') {
+      artistsTotal.value = Math.max(result.total, artists.value.length)
+    }
+    if (selectedKey) {
+      const kept = localOptions.value.findIndex(opt => opt.key === selectedKey)
+      if (kept >= 0) selectedIndex.value = kept
+    }
+    syncTrackVirtualWindow()
+  } catch (error) {
+    if (requestId === libraryRequestId) {
+      artistsError.value = formatActionError(error, 'Could not load more artists.')
+    }
+  } finally {
+    if (requestId === libraryRequestId) isLoadingMoreArtists.value = false
+  }
+}
+
+async function loadMoreAlbums() {
+  const query = resultsQuery.value
+  if (!query || isLoadingMoreAlbums.value || albums.value.length >= albumsTotal.value) return
+  const requestId = libraryRequestId
+  const selectedKey = localOptions.value[selectedIndex.value]?.key
+  isLoadingMoreAlbums.value = true
+  albumsError.value = null
+  try {
+    const result = await queryLibraryAlbums(localAlbumQuery(query, albums.value.length, LOCAL_ENTITY_LIMIT))
+    if (requestId !== libraryRequestId) return
+    const incoming = result?.albums ?? []
+    const seen = new Set(albums.value.map(a => a.albumId))
+    albums.value = [...albums.value, ...incoming.filter(a => !seen.has(a.albumId))]
+    if (incoming.length === 0) {
+      albumsTotal.value = albums.value.length
+    } else if (typeof result?.total === 'number') {
+      albumsTotal.value = Math.max(result.total, albums.value.length)
+    }
+    if (selectedKey) {
+      const kept = localOptions.value.findIndex(opt => opt.key === selectedKey)
+      if (kept >= 0) selectedIndex.value = kept
+    }
+    syncTrackVirtualWindow()
+  } catch (error) {
+    if (requestId === libraryRequestId) {
+      albumsError.value = formatActionError(error, 'Could not load more albums.')
+    }
+  } finally {
+    if (requestId === libraryRequestId) isLoadingMoreAlbums.value = false
   }
 }
 
@@ -1236,7 +1380,9 @@ async function loadMoreTracks() {
     tracks.value = [...tracks.value, ...(result?.tracks ?? []).filter(t => !seen.has(t.id))]
     if ((result?.tracks ?? []).length === 0) tracksTotal.value = tracks.value.length
   } catch (error) {
-    if (requestId === libraryRequestId) tracksError.value = String(error)
+    if (requestId === libraryRequestId) {
+      tracksError.value = formatActionError(error, 'Could not load more tracks.')
+    }
   } finally {
     isLoadingMore.value = false
   }
@@ -1256,6 +1402,19 @@ async function playTrack(track: LibraryTrack) {
 function leaveSearch() {
   player.closeFullscreen()
   close()
+}
+
+const libraryTabPathById = Object.fromEntries(
+  LIBRARY_TABS.map(tab => [tab.id, tab.path]),
+) as Record<LibraryTabId, string>
+
+function viewAllInLibrary(tab: Extract<LibraryTabId, 'artists' | 'albums'>) {
+  const query = resultsQuery.value || searchQuery.value.trim()
+  leaveSearch()
+  void router.push({
+    path: libraryTabPathById[tab],
+    query: query ? { [LIBRARY_URL_KEYS.text]: query } : {},
+  })
 }
 
 function showInLibrary(track: LibraryTrack) {
@@ -1290,11 +1449,54 @@ type LocalSearchOption =
   | { kind: 'album'; key: string; album: LibraryAlbumRow }
   | { kind: 'track'; key: string; track: LibraryTrack }
 
+type ProviderSearchOption =
+  | { kind: 'detail-track'; key: string; track: CatalogTrack }
+  | { kind: 'detail-album'; key: string; album: CatalogAlbum }
+  | { kind: 'provider-track'; key: string; track: CatalogTrack; provider: CatalogProviderSearch }
+  | { kind: 'provider-album'; key: string; album: CatalogAlbum; provider: CatalogProviderSearch }
+  | { kind: 'provider-artist'; key: string; artist: CatalogArtist; provider: CatalogProviderSearch }
+
 const localOptions = computed<LocalSearchOption[]>(() => [
   ...artists.value.map((artist): LocalSearchOption => ({ kind: 'artist', key: `artist:${artist.artistId}`, artist })),
   ...albums.value.map((album): LocalSearchOption => ({ kind: 'album', key: `album:${album.albumId}`, album })),
   ...tracks.value.map((track): LocalSearchOption => ({ kind: 'track', key: `track:${track.id}`, track })),
 ])
+
+const providerOptions = computed<ProviderSearchOption[]>(() => {
+  if (albumDetail.value) {
+    return (albumTrackSection.value?.page?.items ?? []).map(
+      (track): ProviderSearchOption => ({ kind: 'detail-track', key: `detail-track:${track.id}`, track }),
+    )
+  }
+  if (artistDetail.value) {
+    return (artistAlbumSection.value?.page?.items ?? []).map(
+      (album): ProviderSearchOption => ({ kind: 'detail-album', key: `detail-album:${album.id}`, album }),
+    )
+  }
+  const out: ProviderSearchOption[] = []
+  for (const provider of catalogResponse.value?.providers ?? []) {
+    if (!provider.tracks.error) {
+      for (const track of provider.tracks.page?.items ?? []) {
+        out.push({ kind: 'provider-track', key: `${provider.provider}:track:${track.id}`, track, provider })
+      }
+    }
+    if (!provider.albums.error) {
+      for (const album of provider.albums.page?.items ?? []) {
+        out.push({ kind: 'provider-album', key: `${provider.provider}:album:${album.id}`, album, provider })
+      }
+    }
+    if (!provider.artists.error) {
+      for (const artist of provider.artists.page?.items ?? []) {
+        out.push({ kind: 'provider-artist', key: `${provider.provider}:artist:${artist.id}`, artist, provider })
+      }
+    }
+  }
+  return out
+})
+
+const activeOptionsCount = computed(() =>
+  activeTab.value === 'library' ? localOptions.value.length : providerOptions.value.length,
+)
 
 function artistOptionIndex(index: number): number {
   return index
@@ -1312,21 +1514,24 @@ function trackOptionIndex(index: number): number {
 const selectedIndex = ref(0)
 
 function clampSelection(index: number) {
-  selectedIndex.value = localOptions.value.length === 0 ? -1 : Math.max(0, Math.min(index, localOptions.value.length - 1))
+  const count = activeOptionsCount.value
+  selectedIndex.value = count === 0 ? -1 : Math.max(0, Math.min(index, count - 1))
 }
 
 function scrollSelectedOptionIntoView() {
-  const trackIndex = selectedIndex.value - trackOptionIndex(0)
   const body = resultsContainerRef.value
-  if (trackIndex >= 0 && body) {
-    // The row may not be mounted: place it by arithmetic, not by element.
-    const viewport = body.clientHeight || virtualViewportHeight.value
-    const rowTop = trackIndex * rowHeight.value
-    const rowBottom = rowTop + rowHeight.value
-    const visibleTop = body.scrollTop - trackListOffset()
-    if (rowTop < visibleTop) scrollVirtualToOffset(rowTop)
-    else if (rowBottom > visibleTop + viewport) scrollVirtualToOffset(rowBottom - viewport)
-    return
+  if (activeTab.value === 'library') {
+    const trackIndex = selectedIndex.value - trackOptionIndex(0)
+    if (trackIndex >= 0 && body) {
+      // The row may not be mounted: place it by arithmetic, not by element.
+      const viewport = body.clientHeight || virtualViewportHeight.value
+      const rowTop = trackIndex * rowHeight.value
+      const rowBottom = rowTop + rowHeight.value
+      const visibleTop = body.scrollTop - trackListOffset()
+      if (rowTop < visibleTop) scrollVirtualToOffset(rowTop)
+      else if (rowBottom > visibleTop + viewport) scrollVirtualToOffset(rowBottom - viewport)
+      return
+    }
   }
   void nextTick(() => {
     const optionId = combobox.activeDescendant.value
@@ -1336,19 +1541,21 @@ function scrollSelectedOptionIntoView() {
 }
 
 const combobox = useCombobox({
-  count: () => (activeTab.value === 'library' ? localOptions.value.length : 0),
-  expanded: () => activeTab.value === 'library' && localOptions.value.length > 0,
+  count: activeOptionsCount,
+  expanded: () => activeOptionsCount.value > 0,
   activeIndex: selectedIndex,
   idPrefix: 'search-modal',
   loop: false,
   onBeforeMoveDown: (current) => {
-    if (tracks.value.length > 0 && current >= localOptions.value.length - 1) void loadMoreTracks()
+    if (activeTab.value === 'library' && tracks.value.length > 0 && current >= localOptions.value.length - 1) {
+      void loadMoreTracks()
+    }
   },
   onMove: scrollSelectedOptionIntoView,
 })
 
 function onResultsKeydown(event: KeyboardEvent) {
-  if (activeTab.value !== 'library' || event.isComposing) return
+  if (event.isComposing) return
   // Buttons and tabs keep their own Enter and arrows.
   const target = event.target
   if (target instanceof Element && target !== searchInput.value && target.closest('button, a, input, [role="tab"]')) return
@@ -1358,22 +1565,45 @@ function onResultsKeydown(event: KeyboardEvent) {
   if (event.key === 'Enter') {
     event.preventDefault()
     const query = searchQuery.value.trim()
-    // The list still belongs to an earlier query: search now, do not play it.
-    if (query !== resultsQuery.value) {
-      if (debounceTimer) clearTimeout(debounceTimer)
-      void performSearch(query)
+    if (activeTab.value === 'library') {
+      // The list still belongs to an earlier query: search now, do not play it.
+      if (query !== resultsQuery.value) {
+        if (debounceTimer) clearTimeout(debounceTimer)
+        void performSearch(query)
+        return
+      }
+      const option = localOptions.value[selectedIndex.value]
+      if (!option) return
+      if (option.kind === 'artist') {
+        openLocalArtist(option.artist)
+      } else if (option.kind === 'album') {
+        openLocalAlbum(option.album)
+      } else if (event.shiftKey) {
+        showInLibrary(option.track)
+      } else {
+        void playTrack(option.track)
+      }
       return
     }
-    const option = localOptions.value[selectedIndex.value]
+
+    if (!query) return
+    if (!catalogResponse.value || catalogResultsQuery.value !== query) {
+      if (debounceTimer) clearTimeout(debounceTimer)
+      void performCatalogSearch(query)
+      return
+    }
+    const option = providerOptions.value[selectedIndex.value]
     if (!option) return
-    if (option.kind === 'artist') {
-      openLocalArtist(option.artist)
-    } else if (option.kind === 'album') {
-      openLocalAlbum(option.album)
-    } else if (event.shiftKey) {
-      showInLibrary(option.track)
-    } else {
-      void playTrack(option.track)
+    if (option.kind === 'detail-track') {
+      playDetailTrack(option.track)
+    } else if (option.kind === 'detail-album') {
+      openAlbumFromArtist(option.album)
+    } else if (option.kind === 'provider-track') {
+      void playCatalogTrack(option.track, option.provider)
+    } else if (option.kind === 'provider-album') {
+      void openCatalogAlbum(option.album, option.provider)
+    } else if (option.kind === 'provider-artist') {
+      void openCatalogArtist(option.artist, option.provider)
     }
   }
 }
@@ -1397,8 +1627,8 @@ async function refreshResults() {
     : 0
   const [tracksRes, albumsRes, artistsRes] = await Promise.allSettled([
     searchTracks(query, windowOffset, windowLimit),
-    queryLibraryAlbums(localAlbumQuery(query)),
-    queryLibraryArtists(localArtistQuery(query)),
+    queryLibraryAlbums(localAlbumQuery(query, 0, Math.max(LOCAL_ENTITY_LIMIT, albums.value.length))),
+    queryLibraryArtists(localArtistQuery(query, 0, Math.max(LOCAL_ENTITY_LIMIT, artists.value.length))),
   ])
   if (requestId !== libraryRequestId) return
 

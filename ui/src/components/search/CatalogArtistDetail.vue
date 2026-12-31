@@ -50,10 +50,16 @@
       </p>
       <div v-else class="grid grid-cols-2 gap-2 px-4 pb-3">
         <button
-          v-for="album in albums"
+          v-for="(album, index) in albums"
           :key="album.id"
           type="button"
-          class="flex items-center gap-2 rounded-md border border-line-control bg-base p-2 text-left hover:border-line-hover transition-colors target-min"
+          v-bind="attrsFor(index)"
+          :class="[
+            'flex items-center gap-2 rounded-md border p-2 text-left transition-colors target-min',
+            index === (selectedIndex ?? -1)
+              ? 'bg-accent-tint border-accent'
+              : 'border-line-control bg-base hover:border-line-hover',
+          ]"
           data-testid="catalog-detail-album"
           @click="emit('openAlbum', album)"
         >
@@ -94,6 +100,8 @@ const props = defineProps<{
   section: CatalogSection<CatalogAlbum> | null
   loading: boolean
   error: string | null
+  selectedIndex?: number
+  optionAttrs?: (index: number) => Record<string, unknown>
 }>()
 
 const emit = defineEmits<{
@@ -103,4 +111,8 @@ const emit = defineEmits<{
 
 const albums = computed(() => props.section?.page?.items ?? [])
 const sectionError = computed<CatalogSearchFailure | null>(() => props.section?.error ?? null)
+
+function attrsFor(index: number): Record<string, unknown> {
+  return props.optionAttrs ? props.optionAttrs(index) : {}
+}
 </script>

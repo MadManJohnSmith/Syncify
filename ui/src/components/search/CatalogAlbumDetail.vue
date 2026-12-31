@@ -76,7 +76,11 @@
         <li
           v-for="(track, index) in tracks"
           :key="track.id"
-          class="flex items-center gap-3 px-4 py-2 hover:bg-elevated transition-colors group"
+          v-bind="attrsFor(index)"
+          :class="[
+            'flex items-center gap-3 px-4 py-2 hover:bg-elevated transition-colors group',
+            { 'bg-accent-tint': index === (selectedIndex ?? -1) },
+          ]"
           data-testid="catalog-detail-track"
         >
           <span class="w-6 text-sm text-ink-2 text-right shrink-0 tabular-nums">{{ index + 1 }}</span>
@@ -154,6 +158,8 @@ const props = defineProps<{
   section: CatalogSection<CatalogTrack> | null
   loading: boolean
   error: string | null
+  selectedIndex?: number
+  optionAttrs?: (index: number) => Record<string, unknown>
 }>()
 
 const emit = defineEmits<{
@@ -176,4 +182,8 @@ const releaseYear = computed(() => {
   const date = new Date(props.album.released_at * 1000)
   return Number.isNaN(date.getTime()) ? null : date.getFullYear().toString()
 })
+
+function attrsFor(index: number): Record<string, unknown> {
+  return props.optionAttrs ? props.optionAttrs(index) : {}
+}
 </script>

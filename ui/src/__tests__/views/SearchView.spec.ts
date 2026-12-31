@@ -8,6 +8,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SearchView from '@/views/SearchView.vue';
+import { useToast } from '@/composables/useToast';
 import { mockInvoke, resetMocks } from '../setup';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 
@@ -19,10 +20,14 @@ vi.mock('vue-router', () => ({
 }));
 
 const mockPlayerPlay = vi.fn().mockResolvedValue(undefined);
+const mockPlayProviderItem = vi.fn().mockResolvedValue(undefined);
+const mockEnqueueProvider = vi.fn().mockResolvedValue('queued');
 const mockCloseFullscreen = vi.fn();
 vi.mock('@/composables/usePlayer', () => ({
     usePlayer: () => ({
         play: mockPlayerPlay,
+        playProviderItem: mockPlayProviderItem,
+        enqueueProvider: mockEnqueueProvider,
         closeFullscreen: mockCloseFullscreen,
     }),
 }));
@@ -35,6 +40,7 @@ describe('SearchView', () => {
     beforeEach(() => {
         resetMocks();
         vi.clearAllMocks();
+        for (const toast of [...useToast().toasts.value]) useToast().dismiss(toast.id);
     });
 
     afterEach(() => {
@@ -662,6 +668,305 @@ describe('SearchView', () => {
         expect(chips[0]?.textContent?.includes('Fresh Artist')).toBe(true);
         expect(modal().querySelector('[data-testid="search-section-albums"]')).toBeNull();
         expect(modal().querySelector('[data-testid="search-section-tracks"]')).toBeNull();
+        wrapper.unmount();
+    });
+
+    function makeArtists(startId: number, count: number) {
+        return Array.from({ length: count }, (_, i) => ({
+            artistId: startId + i,
+            name: `Miles Artist ${startId + i}`,
+            imageUrl: null,
+            trackCount: 10,
+            albumCount: 3,
+            collaborationCount: 0,
+            accounts: [],
+            services: [],
+            dateAdded: null,
+        }));
+    }
+
+    function makeAlbums(startId: number, count: number) {
+        return Array.from({ length: count }, (_, i) => ({
+            albumId: startId + i,
+            title: `Miles Album ${startId + i}`,
+            artistName: 'Miles Davis',
+            releaseYear: 1960 + i,
+            trackCount: 5,
+            downloadedCount: 5,
+            queuedCount: 0,
+            downloadingCount: 0,
+            failedCount: 0,
+            notDownloadedCount: 0,
+            coverage: 1,
+            accounts: [],
+            services: [],
+            dateAdded: null,
+            coverArtUrl: null,
+        }));
+    }
+
+    it('loads more local artists and albums inline, deduplicates by ID, and hides buttons once complete', async () => {
+        const artistCalls: Array<{ offset: number; limit: number }> = [];
+        const albumCalls: Array<{ offset: number; limit: number }> = [];
+
+        mockInvoke((cmd, args) => {
+            const q = ((args as Record<string, unknown>)?.query ?? {}) as { offset?: number; limit?: number };
+            if (cmd === 'query_library_artists') {
+                const offset = Number(q.offset ?? 0);
+                const limit = Number(q.limit ?? 6);
+                artistCalls.push({ offset, limit });
+                if (offset === 0) {
+                    return { artists: makeArtists(1, 6), total: 8, offset: 0, limit: 6, hasMore: true };
+                }
+                // Include one duplicate ID (6) alongside 2 new IDs (7, 8)
+                return { artists: [...makeArtists(6, 1), ...makeArtists(7, 2)], total: 8, offset, limit, hasMore: false };
+            }
+            if (cmd === 'query_library_albums') {
+                const offset = Number(q.offset ?? 0);
+                const limit = Number(q.limit ?? 6);
+                albumCalls.push({ offset, limit });
+                if (offset === 0) {
+                    return { albums: makeAlbums(101, 6), total: 9, offset: 0, limit: 6, hasMore: true };
+                }
+                // Include one duplicate ID (106) alongside 3 new IDs (107, 108, 109)
+                return { albums: [...makeAlbums(106, 1), ...makeAlbums(107, 3)], total: 9, offset, limit, hasMore: false };
+            }
+            if (cmd === 'search_tracks') return mockSearchResults;
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Miles');
+
+        // Initial page size stays at 6
+        expect(modal().querySelectorAll('[data-testid="search-artist-chip"]')).toHaveLength(6);
+        expect(modal().querySelector('[data-testid="search-artists-count"]')?.textContent?.includes('6 of 8')).toBe(true);
+        const artistsLoadMore = modal().querySelector('[data-testid="search-artists-load-more"]') as HTMLButtonElement;
+        expect(artistsLoadMore).not.toBeNull();
+        expect(artistsLoadMore.textContent?.includes('2 left')).toBe(true);
+
+        expect(modal().querySelectorAll('[data-testid="search-album-card"]')).toHaveLength(6);
+        expect(modal().querySelector('[data-testid="search-albums-count"]')?.textContent?.includes('6 of 9')).toBe(true);
+        const albumsLoadMore = modal().querySelector('[data-testid="search-albums-load-more"]') as HTMLButtonElement;
+        expect(albumsLoadMore).not.toBeNull();
+        expect(albumsLoadMore.textContent?.includes('3 left')).toBe(true);
+
+        // Expand artists
+        artistsLoadMore.click();
+        await flushPromises();
+        expect(artistCalls).toEqual([{ offset: 0, limit: 6 }, { offset: 6, limit: 6 }]);
+        expect(modal().querySelectorAll('[data-testid="search-artist-chip"]')).toHaveLength(8);
+        expect(modal().querySelector('[data-testid="search-artists-count"]')?.textContent?.includes('(8)')).toBe(true);
+        expect(modal().querySelector('[data-testid="search-artists-load-more"]')).toBeNull();
+        expect(modal().querySelector('[data-testid="search-artists-view-all"]')).toBeNull();
+
+        // Expand albums
+        albumsLoadMore.click();
+        await flushPromises();
+        expect(albumCalls).toEqual([{ offset: 0, limit: 6 }, { offset: 6, limit: 6 }]);
+        expect(modal().querySelectorAll('[data-testid="search-album-card"]')).toHaveLength(9);
+        expect(modal().querySelector('[data-testid="search-albums-count"]')?.textContent?.includes('(9)')).toBe(true);
+        expect(modal().querySelector('[data-testid="search-albums-load-more"]')).toBeNull();
+        expect(modal().querySelector('[data-testid="search-albums-view-all"]')).toBeNull();
+
+        wrapper.unmount();
+    });
+
+    it('opens filtered /library/artists and /library/albums views from View all in Library links and closes modal', async () => {
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') {
+                return { artists: makeArtists(1, 6), total: 42, offset: 0, limit: 6, hasMore: true };
+            }
+            if (cmd === 'query_library_albums') {
+                return { albums: makeAlbums(101, 6), total: 18, offset: 0, limit: 6, hasMore: true };
+            }
+            if (cmd === 'search_tracks') return mockSearchResults;
+            return null;
+        });
+
+        const wrapper1 = await openWithQuery('Miles');
+        const viewAllArtists = modal().querySelector('[data-testid="search-artists-view-all"]') as HTMLButtonElement;
+        expect(viewAllArtists).not.toBeNull();
+        viewAllArtists.click();
+        await flushPromises();
+
+        expect(mockCloseFullscreen).toHaveBeenCalled();
+        expect(mockPush).toHaveBeenCalledWith({ path: '/library/artists', query: { q: 'Miles' } });
+        expect(wrapper1.emitted('close')).toHaveLength(1);
+        wrapper1.unmount();
+
+        vi.clearAllMocks();
+        const wrapper2 = await openWithQuery('Miles');
+        const viewAllAlbums = modal().querySelector('[data-testid="search-albums-view-all"]') as HTMLButtonElement;
+        expect(viewAllAlbums).not.toBeNull();
+        viewAllAlbums.click();
+        await flushPromises();
+
+        expect(mockCloseFullscreen).toHaveBeenCalled();
+        expect(mockPush).toHaveBeenCalledWith({ path: '/library/albums', query: { q: 'Miles' } });
+        expect(wrapper2.emitted('close')).toHaveLength(1);
+        wrapper2.unmount();
+    });
+
+    it('normalizes local and catalog search errors with formatActionError without Error: prefixes or stack frames', async () => {
+        const stackyError = new Error('Artists FTS timeout\n    at query_library_artists (search.rs:42)\nstack backtrace:\n0: frame');
+        mockInvoke((cmd) => {
+            if (cmd === 'query_library_artists') throw stackyError;
+            if (cmd === 'query_library_albums') return mockAlbumsResult;
+            if (cmd === 'search_tracks') return mockSearchResults;
+            if (cmd === 'catalog_search') {
+                throw new Error('Catalog gateway timed out\n    at catalog_search (gateway.rs:91)');
+            }
+            return null;
+        });
+
+        const wrapper = await openWithQuery('Miles');
+        const artistsBannerText = modal().querySelector('[data-testid="search-artists-error"]')?.textContent ?? '';
+        expect(artistsBannerText.includes('Artists FTS timeout')).toBe(true);
+        expect(artistsBannerText.includes('Error:')).toBe(false);
+        expect(artistsBannerText.includes('at query_library_artists')).toBe(false);
+        expect(artistsBannerText.includes('stack backtrace')).toBe(false);
+
+        // Switch to Providers tab and check normalized catalog error
+        const providersTab = modal().querySelector('[data-testid="search-tab-providers"]') as HTMLButtonElement;
+        providersTab.click();
+        await flushPromises();
+
+        const catalogErrorText = modal().querySelector('[data-testid="catalog-search-error"]')?.textContent ?? '';
+        expect(catalogErrorText.includes('Catalog gateway timed out')).toBe(true);
+        expect(catalogErrorText.includes('Error:')).toBe(false);
+        expect(catalogErrorText.includes('at catalog_search')).toBe(false);
+
+        wrapper.unmount();
+    });
+
+    it('supports ArrowDown, ArrowUp, and Enter keyboard navigation on the Providers tab and detail views', async () => {
+        const catalogTrack1 = {
+            id: 'q-t1',
+            title: 'So What',
+            artist: 'Miles Davis',
+            album: 'Kind of Blue',
+            isrc: 'US111',
+            duration_ms: 562000,
+            bit_depth: 24,
+            sample_rate: 96,
+        };
+        const catalogAlbum1 = {
+            id: 'q-a1',
+            title: 'Kind of Blue',
+            artist: 'Miles Davis',
+            track_count: 5,
+            released_at: null,
+            cover_url: null,
+        };
+        const catalogArtist1 = {
+            id: 'q-ar1',
+            name: 'Miles Davis',
+            image_url: null,
+            album_count: 14,
+        };
+
+        mockInvoke((cmd) => {
+            if (cmd === 'catalog_search') {
+                return {
+                    query: 'Miles',
+                    page: { offset: 0, limit: 20 },
+                    providers: [
+                        {
+                            provider: 'qobuz',
+                            service_id: 2,
+                            account_id: 7,
+                            supports_playback: true,
+                            supports_download: true,
+                            tracks: { page: { items: [catalogTrack1], total: 1, offset: 0, limit: 20 } },
+                            albums: { page: { items: [catalogAlbum1], total: 1, offset: 0, limit: 20 } },
+                            artists: { page: { items: [catalogArtist1], total: 1, offset: 0, limit: 20 } },
+                        },
+                    ],
+                };
+            }
+            if (cmd === 'catalog_album_tracks') {
+                return { page: { items: [catalogTrack1], total: 1, offset: 0, limit: 100 } };
+            }
+            if (cmd === 'catalog_artist_albums') {
+                return { page: { items: [catalogAlbum1], total: 1, offset: 0, limit: 100 } };
+            }
+            return null;
+        });
+
+        const wrapper = mount(SearchView);
+        await flushPromises();
+        (modal().querySelector('[data-testid="search-tab-providers"]') as HTMLButtonElement).click();
+        await flushPromises();
+
+        // Footer shows active keyboard hints on Providers tab
+        expect(modal().textContent?.includes('↑↓ to select · Enter to open or play')).toBe(true);
+
+        const input = modal().querySelector('[data-testid="search-modal-input"]') as HTMLInputElement;
+        vi.useFakeTimers();
+        try {
+            input.value = 'Miles';
+            input.dispatchEvent(new Event('input'));
+            await vi.advanceTimersByTimeAsync(600);
+        } finally {
+            vi.useRealTimers();
+        }
+        await flushPromises();
+
+        // Index 0 = first catalog track
+        const trackEl = modal().querySelector('[data-testid="catalog-track"]') as HTMLElement;
+        expect(trackEl.getAttribute('aria-selected')).toBe('true');
+
+        // Enter plays catalog track
+        press('Enter');
+        await flushPromises();
+        expect(mockPlayProviderItem).toHaveBeenCalledWith(expect.objectContaining({
+            serviceId: 2,
+            serviceTrackId: 'q-t1',
+            title: 'So What',
+        }));
+
+        // ArrowDown moves to index 1 = catalog album
+        press('ArrowDown');
+        await flushPromises();
+        const albumEl = modal().querySelector('[data-testid="catalog-album"]') as HTMLElement;
+        expect(albumEl.getAttribute('aria-selected')).toBe('true');
+
+        // ArrowDown moves to index 2 = catalog artist
+        press('ArrowDown');
+        await flushPromises();
+        const artistEl = modal().querySelector('[data-testid="catalog-artist"]') as HTMLElement;
+        expect(artistEl.getAttribute('aria-selected')).toBe('true');
+
+        // Enter opens artist detail; then Enter opens album detail; then Enter plays track from detail
+        press('Enter');
+        await flushPromises();
+        const detailAlbumEl = modal().querySelector('[data-testid="catalog-detail-album"]') as HTMLElement;
+        expect(detailAlbumEl).not.toBeNull();
+        expect(detailAlbumEl.getAttribute('aria-selected')).toBe('true');
+
+        press('Enter');
+        await flushPromises();
+        const detailTrackEl = modal().querySelector('[data-testid="catalog-detail-track"]') as HTMLElement;
+        expect(detailTrackEl).not.toBeNull();
+        expect(detailTrackEl.getAttribute('aria-selected')).toBe('true');
+
+        mockPlayProviderItem.mockClear();
+        press('Enter');
+        await flushPromises();
+        expect(mockPlayProviderItem).toHaveBeenCalledWith(expect.objectContaining({
+            serviceId: 2,
+            serviceTrackId: 'q-t1',
+        }));
+
+        // Catalog playback error toast uses formatActionError (no Error: prefix or stack frames)
+        mockPlayProviderItem.mockRejectedValueOnce(new Error('Stream URL expired\n    at play_provider_item (player.rs:77)'));
+        press('Enter');
+        await flushPromises();
+        const errorToast = useToast().toasts.value.find(t => t.type === 'error');
+        expect(errorToast?.description?.includes('Stream URL expired')).toBe(true);
+        expect(errorToast?.description?.includes('Error:')).toBe(false);
+        expect(errorToast?.description?.includes('at play_provider_item')).toBe(false);
+
         wrapper.unmount();
     });
 });

@@ -88,7 +88,11 @@
               <li
                 v-for="track in items(provider.tracks)"
                 :key="track.id"
-                class="flex items-center gap-3 px-4 py-2 hover:bg-elevated transition-colors group"
+                v-bind="attrsFor(trackOptionIndex(provider, track))"
+                :class="[
+                  'flex items-center gap-3 px-4 py-2 hover:bg-elevated transition-colors group',
+                  { 'bg-accent-tint': isSelected(trackOptionIndex(provider, track)) },
+                ]"
                 data-testid="catalog-track"
               >
                 <TrackCover :src="null" :alt="track.album || track.title" size-class="w-9 h-9" />
@@ -159,7 +163,13 @@
               <div
                 v-for="album in items(provider.albums)"
                 :key="album.id"
-                class="relative flex items-center gap-2 rounded-md border border-line bg-base p-2 text-left cursor-pointer hover:border-line-hover transition-colors"
+                v-bind="attrsFor(albumOptionIndex(provider, album))"
+                :class="[
+                  'relative flex items-center gap-2 rounded-md border p-2 text-left cursor-pointer transition-colors',
+                  isSelected(albumOptionIndex(provider, album))
+                    ? 'bg-accent-tint border-accent'
+                    : 'border-line bg-base hover:border-line-hover',
+                ]"
                 data-testid="catalog-album"
                 @click="emit('openAlbum', album, provider)"
               >
@@ -210,7 +220,13 @@
                 v-for="artist in items(provider.artists)"
                 :key="artist.id"
                 type="button"
-                class="flex items-center gap-2 rounded-full border border-line-control bg-base pl-1 pr-3 py-1 hover:border-line-hover transition-colors target-min"
+                v-bind="attrsFor(artistOptionIndex(provider, artist))"
+                :class="[
+                  'flex items-center gap-2 rounded-full border pl-1 pr-3 py-1 transition-colors target-min',
+                  isSelected(artistOptionIndex(provider, artist))
+                    ? 'bg-accent-tint border-accent'
+                    : 'border-line-control bg-base hover:border-line-hover',
+                ]"
                 data-testid="catalog-artist"
                 @click="emit('openArtist', artist, provider)"
               >
@@ -237,6 +253,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { formatServiceName } from '@/utils/serviceMetadata'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.
@@ -268,6 +285,8 @@ const props = defineProps<{
   error: string | null
   query: string
   accountLabels?: Record<number, string>
+  selectedIndex?: number
+  optionAttrs?: (index: number) => Record<string, unknown>
 }>()
 
 const emit = defineEmits<{
@@ -342,5 +361,49 @@ function downloadTitle(provider: CatalogProviderSearch): string {
 function accountLabel(accountId: number): string {
   const label = props.accountLabels?.[accountId]?.trim()
   return label || 'Connected account'
+}
+
+const optionIndices = computed(() => {
+  const map = new Map<string, number>()
+  let idx = 0
+  for (const provider of props.response?.providers ?? []) {
+    if (!provider.tracks.error) {
+      for (const track of items(provider.tracks)) {
+        map.set(`${provider.provider}:track:${track.id}`, idx++)
+      }
+    }
+    if (!provider.albums.error) {
+      for (const album of items(provider.albums)) {
+        map.set(`${provider.provider}:album:${album.id}`, idx++)
+      }
+    }
+    if (!provider.artists.error) {
+      for (const artist of items(provider.artists)) {
+        map.set(`${provider.provider}:artist:${artist.id}`, idx++)
+      }
+    }
+  }
+  return map
+})
+
+function trackOptionIndex(provider: CatalogProviderSearch, track: CatalogTrack): number {
+  return optionIndices.value.get(`${provider.provider}:track:${track.id}`) ?? -1
+}
+
+function albumOptionIndex(provider: CatalogProviderSearch, album: CatalogAlbum): number {
+  return optionIndices.value.get(`${provider.provider}:album:${album.id}`) ?? -1
+}
+
+function artistOptionIndex(provider: CatalogProviderSearch, artist: CatalogArtist): number {
+  return optionIndices.value.get(`${provider.provider}:artist:${artist.id}`) ?? -1
+}
+
+function isSelected(index: number): boolean {
+  return index >= 0 && index === (props.selectedIndex ?? -1)
+}
+
+function attrsFor(index: number): Record<string, unknown> {
+  if (index < 0 || !props.optionAttrs) return {}
+  return props.optionAttrs(index)
 }
 </script>
