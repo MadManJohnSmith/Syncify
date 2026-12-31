@@ -67,7 +67,9 @@ jobs:
         with:
           node-version: 20
           cache: npm
-          cache-dependency-path: ui/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
 
       - name: Configurar Python 3.11 (Host CI)
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -154,6 +156,9 @@ jobs:
           path: '~\AppData\Local\pip\Cache'
           key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
 
+      - name: Instalar dependencias raíz (Tauri CLI)
+        run: npm ci
+
       - name: Instalar dependencias de UI
         working-directory: ui
         run: npm ci
@@ -174,7 +179,7 @@ jobs:
         run: pwsh -NoProfile -File scripts/ci/guard_keyring.ps1
 
       - name: Compilar con Tauri v2 (Instalador NSIS y Binarios)
-        run: npx --prefix ui tauri build
+        run: npm run build
 
       # Sin esto el instalador sale sin Python: bundle.resources solo declaraba
       # scripts, el NSIS empaqueta lo que encuentra en el arbol y una instalacion

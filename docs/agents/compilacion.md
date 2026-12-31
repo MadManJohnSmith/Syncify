@@ -74,7 +74,7 @@ El RPM tardó lo mismo en las corridas 50984378805 y 51541326564. En Windows
 Ni el RPM ni el MSI se publicaban. Por decisión del dueño (2026-12-24),
 `bundle.targets` ya no es `"all"`: `src-tauri/tauri.conf.json` pide `deb` y
 `appimage`, y `src-tauri/tauri.windows.conf.json`, `nsis`. Para tener otra vez uno
-suelto: `npx --prefix ui tauri build --bundles rpm`.
+suelto: `npx tauri build --bundles rpm`.
 
 La caché de los dos workflows de release guardaba `src-tauri/target`, que no
 existe; desde el #957 guarda `./target`, así que ahorra como mucho los ~4 min de
