@@ -50,12 +50,11 @@ REMOVED_SWEEP_ARTIFACTS = (
     "ui/tauri_dev_output.txt",
 )
 
-# The `*.txt` files the project legitimately versions. The requirements files
-# are dependency manifests; the playlist-import fixture carries `.txt` because
-# that extension IS the input format `parse_playlist_file` dispatches on, so
-# renaming it would test a format the parser never sees.
+# The `*.txt` files the project legitimately versions. `scripts/requirements.txt`
+# is the Python dependency manifest; the playlist-import fixture carries `.txt`
+# because that extension IS the input format `parse_playlist_file` dispatches on,
+# so renaming it would test a format the parser never sees.
 ALLOWED_TRACKED_TXT = (
-    "requirements.txt",
     "scripts/requirements.txt",
     "src-tauri/tests/fixtures/playlists_import/sample.txt",
     # Fuente única de las 11 globs SEC-011 (una por línea), consumida por los

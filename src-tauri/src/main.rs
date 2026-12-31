@@ -786,13 +786,13 @@ fn main() {
                                     if is_venv {
                                         "Tu entorno virtual (.venv) no dispone de 'pip'. Ejecuta manualmente en tu terminal: \
                                              'source .venv/bin/activate && python -m ensurepip --default-pip' \
-                                             (o regenera el entorno con: 'python3 -m venv --upgrade-deps .venv' y luego 'pip install -r requirements.txt')."
+                                             (o regenera el entorno con: 'python3 -m venv --upgrade-deps .venv' y luego 'pip install -r scripts/requirements.txt')."
                                             .to_string()
                                     } else {
                                         format!(
                                             "El intérprete de Python del sistema ('{}') no dispone de 'pip'. \
                                              Instala python-pip en tu sistema o crea un entorno virtual recomendado: \
-                                             'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'.",
+                                             'python3 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt'.",
                                             python_cmd
                                         )
                                     }
@@ -806,9 +806,8 @@ fn main() {
                                 return;
                             }
 
-                            // 2. pip está disponible: proceder a instalar requirements.txt
+                            // 2. pip está disponible: proceder a instalar scripts/requirements.txt
                             let req_file = [
-                                project_root.join("requirements.txt"),
                                 project_root.join("scripts").join("requirements.txt"),
                                 crate::cmd_utils::find_scripts_dir(&project_root)
                                     .join("requirements.txt"),
@@ -820,7 +819,7 @@ fn main() {
                             let mut failure_hint = String::new();
 
                             if let Some(req_file) = req_file {
-                                tracing::info!("Intentando auto-instalación de requirements.txt mediante pip...");
+                                tracing::info!("Intentando auto-instalación de scripts/requirements.txt mediante pip...");
                                 let mut install_cmd = crate::cmd_utils::create_tokio_command(&python_cmd);
                                 install_cmd
                                     .arg("-m")
@@ -869,7 +868,7 @@ fn main() {
                                                     let uerr = String::from_utf8_lossy(&ures.stderr);
                                                     failure_hint = format!(
                                                         "Instalación en Python del sistema bloqueada por PEP 668: {}. \
-                                                         Crea un entorno virtual: 'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'",
+                                                         Crea un entorno virtual: 'python3 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt'",
                                                         uerr.lines().last().unwrap_or("error")
                                                     );
                                                 }
@@ -880,12 +879,12 @@ fn main() {
                                         } else {
                                             failure_hint = if is_venv {
                                                 format!(
-                                                    "pip install falló en .venv: {}. Ejecuta manualmente: '.venv/bin/pip install -r requirements.txt'",
+                                                    "pip install falló en .venv: {}. Ejecuta manualmente: '.venv/bin/pip install -r scripts/requirements.txt'",
                                                     stderr.lines().last().unwrap_or("(sin stderr)")
                                                 )
                                             } else {
                                                 format!(
-                                                    "pip install falló: {}. Ejecuta manualmente: 'pip install -r requirements.txt'",
+                                                    "pip install falló: {}. Ejecuta manualmente: 'pip install -r scripts/requirements.txt'",
                                                     stderr.lines().last().unwrap_or("(sin stderr)")
                                                 )
                                             };
@@ -898,7 +897,7 @@ fn main() {
                                     }
                                 }
                             } else {
-                                failure_hint = "No se encontró el archivo requirements.txt en el proyecto.".to_string();
+                                failure_hint = "No se encontró el archivo scripts/requirements.txt en el proyecto.".to_string();
                                 tracing::warn!("{}", failure_hint);
                             }
 
@@ -916,7 +915,7 @@ fn main() {
                         }
                     }
                     Ok(Err(e)) => {
-                        let err_hint = "Fallo al ejecutar chequeo de Python. Crea un entorno virtual con 'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'";
+                        let err_hint = "Fallo al ejecutar chequeo de Python. Crea un entorno virtual con 'python3 -m venv .venv && .venv/bin/pip install -r scripts/requirements.txt'";
                         tracing::warn!("Failed to execute python dependency check: {}", e);
                         use tauri::Emitter;
                         let _ = startup_handle.emit(

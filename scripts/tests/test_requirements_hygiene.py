@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Hygiene guardrail for Python requirements manifests.
+"""Hygiene guardrail for Python requirements manifest.
 
-Enforces two invariants without network access or third-party dependencies:
-1. `requirements.txt` and `scripts/requirements.txt` stay byte-identical.
-2. Every package declared in `scripts/requirements.txt` has at least one static
-   import (`import ...` or `from ... import ...`) in `scripts/` or `tools/`.
+Enforces that every package declared in `scripts/requirements.txt` has at least
+one static import (`import ...` or `from ... import ...`) in `scripts/` or
+`tools/`, without network access or third-party dependencies.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-ROOT_REQUIREMENTS = REPO_ROOT / "requirements.txt"
 SCRIPTS_REQUIREMENTS = REPO_ROOT / "scripts" / "requirements.txt"
 SOURCE_DIRS = ("scripts", "tools")
 IGNORED_DIRS = frozenset({"__pycache__", ".venv", "node_modules", "target"})
@@ -74,14 +72,7 @@ def collect_static_imports(repo_root: Path) -> set[str]:
 
 
 class RequirementsHygieneTests(unittest.TestCase):
-    """Guardrail preventing manifest drift and dead Python dependencies."""
-
-    def test_requirements_files_are_byte_identical(self):
-        self.assertEqual(
-            ROOT_REQUIREMENTS.read_bytes(),
-            SCRIPTS_REQUIREMENTS.read_bytes(),
-            "requirements.txt and scripts/requirements.txt have diverged; keep them byte-identical",
-        )
+    """Guardrail preventing dead Python dependencies."""
 
     def test_all_declared_requirements_are_imported(self):
         declared = parse_declared_packages(SCRIPTS_REQUIREMENTS)
