@@ -897,7 +897,7 @@
         <div
           ref="listContainerRef"
           class="flex-1 min-h-0 overflow-y-auto custom-scrollbar border-x border-b border-line rounded-b-[12px] bg-surface relative"
-          style="contain: strict;"
+          :style="listScrollStyle"
           @scroll="handleScroll"
         >
           <!-- Virtual scroll spacer -->
@@ -1618,6 +1618,7 @@ import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
+import { useElementHeightClearance } from '@/composables/useScrollClearance'
 import {
   computeAdjacentIndex,
   moveItemInList,
@@ -2746,6 +2747,20 @@ const selectedCount = computed(() =>
 const allMatchingSelected = computed(
   () => selectAllMatching.value && excludedIds.value.length === 0
 );
+const libraryHeaderClearance = useElementHeightClearance(columnsHeaderRef, {
+  active: () => viewMode.value === 'list' && groupBy.value === 'none',
+  fallbackHeightPx: 40,
+});
+const listScrollStyle = computed<Record<string, string>>(() => {
+  const style: Record<string, string> = {
+    contain: 'strict',
+    '--scroll-clearance-top': libraryHeaderClearance.value,
+  };
+  if (selectedCount.value > 0) {
+    style['scroll-padding-bottom'] = 'calc(var(--status-bar-h, 48px) + 84px)';
+  }
+  return style;
+});
 
 function isTrackSelected(id: number): boolean {
   return selectAllMatching.value ? !excludedIdSet.value.has(id) : selection.isSelected(id);

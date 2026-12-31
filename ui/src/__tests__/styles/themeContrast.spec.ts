@@ -408,9 +408,10 @@ describe('global keyboard focus ring and scroll-padding-bottom (main.css)', () =
     expect(focusRule![1]).toMatch(/box-shadow:\s*0\s+0\s+0\s+4px\s+var\(--bg-base\)/)
   })
 
-  it('sets scroll-padding-bottom on #page-content view scroll containers to clear StatusBar', () => {
+  it('sets scroll-padding-top and scroll-padding-bottom on #page-content view scroll containers', () => {
     expect(baseLayerMatch).not.toBeNull()
     const baseLayer = baseLayerMatch![1]
+    expect(baseLayer).toMatch(/#page-content[\s\S]*?scroll-padding-top:\s*var\(--scroll-clearance-top,\s*0px\)/)
     expect(baseLayer).toMatch(/#page-content[\s\S]*?scroll-padding-bottom:\s*calc\(var\(--status-bar-h,\s*48px\)\s*\+\s*12px\)/)
   })
 })
