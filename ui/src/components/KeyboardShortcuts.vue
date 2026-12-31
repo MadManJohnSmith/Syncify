@@ -22,6 +22,25 @@
         >
       </div>
 
+      <!-- Single-key shortcuts toggle (WCAG 2.2 SC 2.1.4) -->
+      <div class="print-hidden mt-3 px-3 py-2 rounded-lg bg-elevated/60 border border-line">
+        <BaseToggle
+          title="Enable single-key shortcuts"
+          subtitle="Turn off to prevent accidental single-key triggers. Modifier shortcuts (Ctrl+…) remain active."
+          :checked="singleKeyShortcutsEnabled"
+          test-id="modal-single-key-shortcuts-toggle"
+          @click="toggleSingleKeyShortcuts()"
+        />
+        <p
+          v-if="!singleKeyShortcutsEnabled"
+          role="status"
+          data-testid="single-key-disabled-notice"
+          class="mt-1 text-xs text-ink-2"
+        >
+          Single-key shortcuts are currently disabled. Modifier shortcuts such as Ctrl+/ and Ctrl+K remain active.
+        </p>
+      </div>
+
       <!-- Shortcuts List -->
       <div class="shortcuts-list mt-4">
         <div v-for="section in filteredSections" :key="section.name" class="shortcut-section mb-6 last:mb-0">
@@ -41,12 +60,23 @@
                 v-for="shortcut in section.shortcuts" 
                 :key="`${shortcut.action}:${shortcut.keys.join('+')}`"
                 class="shortcut-row flex items-center justify-between py-2.5 px-3 rounded-lg hover:bg-elevated transition-colors"
+                :class="{ 'opacity-50 shortcut-row--disabled': isShortcutDisabled(shortcut) }"
+                :data-shortcut-disabled="isShortcutDisabled(shortcut) ? 'true' : undefined"
               >
-                <span class="text-sm text-ink-2">
-                  <template v-for="(seg, segIdx) in highlightSegments(shortcut.action)" :key="segIdx">
-                    <mark v-if="seg.match" class="rounded bg-accent-soft px-0.5 text-accent-ink">{{ seg.text }}</mark>
-                    <template v-else>{{ seg.text }}</template>
-                  </template>
+                <span class="text-sm text-ink-2 flex items-center gap-2">
+                  <span>
+                    <template v-for="(seg, segIdx) in highlightSegments(shortcut.action)" :key="segIdx">
+                      <mark v-if="seg.match" class="rounded bg-accent-soft px-0.5 text-accent-ink">{{ seg.text }}</mark>
+                      <template v-else>{{ seg.text }}</template>
+                    </template>
+                  </span>
+                  <span
+                    v-if="isShortcutDisabled(shortcut)"
+                    data-testid="shortcut-disabled-label"
+                    class="inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium bg-elevated text-ink-3 border border-line"
+                  >
+                    Disabled
+                  </span>
                 </span>
                 <div class="flex items-center gap-1">
                   <template v-for="(key, index) in shortcut.keys" :key="index">
@@ -104,12 +134,19 @@ import { matchesQuery } from '@/utils/searchText'
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
 import { ALL_NAV_ITEMS } from '@/components/shell/navigation'
 import { escapeRegExp, highlightMatch as safeHighlightMatch } from '@/utils/sanitize'
-import { useKeyboardShortcuts, registerShortcut, formatKeys, PLAYBACK_SHORTCUTS } from '@/composables/useKeyboardShortcuts'
+import {
+  useKeyboardShortcuts,
+  registerShortcut,
+  formatKeys,
+  isSingleCharacterShortcut,
+  PLAYBACK_SHORTCUTS,
+} from '@/composables/useKeyboardShortcuts'
 
 const router = useRouter()
 
@@ -119,6 +156,8 @@ const {
   openShortcutsHelp,
   closeShortcutsHelp,
   toggleShortcutsHelp,
+  singleKeyShortcutsEnabled,
+  toggleSingleKeyShortcuts,
 } = useKeyboardShortcuts()
 
 // Two-way reactive connection with showShortcutsHelp
@@ -149,6 +188,7 @@ interface ShortcutDef {
   combo: string
   external?: boolean
   ignoreWhenTyping?: boolean
+  ignoreOnControls?: boolean
   when?: () => boolean
   run: () => void
 }
@@ -171,6 +211,7 @@ const shortcutDefs: ShortcutDef[] = [
     action: 'Show keyboard shortcuts',
     keys: ['?'],
     combo: '?',
+    ignoreOnControls: true,
     run: () => openShortcutsHelp()
   },
   {
@@ -222,18 +263,34 @@ const shortcutDefs: ShortcutDef[] = [
   externalShortcut('Lyrics editor', 'Save the lyrics', 'Ctrl+S')
 ]
 
+interface ListedShortcut {
+  action: string
+  keys: string[]
+  combo: string
+  isSingleKey: boolean
+}
+
 const shortcutSections = computed(() => {
-  const sections: Array<{ name: string; shortcuts: Array<{ action: string; keys: string[] }> }> = []
+  const sections: Array<{ name: string; shortcuts: ListedShortcut[] }> = []
   for (const def of shortcutDefs) {
     let section = sections.find(s => s.name === def.section)
     if (!section) {
       section = { name: def.section, shortcuts: [] }
       sections.push(section)
     }
-    section.shortcuts.push({ action: def.action, keys: def.keys })
+    section.shortcuts.push({
+      action: def.action,
+      keys: def.keys,
+      combo: def.combo,
+      isSingleKey: isSingleCharacterShortcut(def.combo),
+    })
   }
   return sections
 })
+
+function isShortcutDisabled(shortcut: ListedShortcut): boolean {
+  return !singleKeyShortcutsEnabled.value && shortcut.isSingleKey
+}
 
 // Computed
 const filteredSections = computed(() => {
@@ -291,7 +348,8 @@ const unregisterShortcuts = shortcutDefs
   .map(def => registerShortcut(def.combo, def.run, {
     description: def.action,
     when: def.when,
-    ignoreWhenTyping: def.ignoreWhenTyping
+    ignoreWhenTyping: def.ignoreWhenTyping,
+    ignoreOnControls: def.ignoreOnControls,
   }))
 onUnmounted(() => unregisterShortcuts.forEach(unregister => unregister()))
 
