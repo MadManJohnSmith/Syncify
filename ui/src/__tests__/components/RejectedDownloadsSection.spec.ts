@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { invoke } from '@tauri-apps/api/core'
 import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSection.vue'
 import { useDialog } from '@/composables/useToast'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { mockInvoke, resetMocks } from '../setup'
 
 const GIB = 1024 ** 3
@@ -101,7 +102,9 @@ describe('RejectedDownloadsSection.vue', () => {
     await flushPromises()
 
     expect(calls('delete_rejected_downloads')).toHaveLength(1)
-    expect(wrapper.get('[role="alert"]').text()).toContain('Could not delete 1 file')
+    expect(wrapper.get('.error-message').text()).toContain('Could not delete 1 file')
+    expect(useLiveAnnouncer().assertiveMessage.value).toContain('Could not delete 1 file')
+    resetLiveAnnouncer()
     expect(wrapper.get('[data-testid="rejected-summary"]').text()).toBe('No rejected files.')
     expect((wrapper.get('[data-testid="rejected-delete-all"]').element as HTMLButtonElement).disabled).toBe(true)
   })

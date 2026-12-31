@@ -144,12 +144,10 @@
         </p>
 
         <!-- Validation / submit error -->
-        <div aria-live="assertive" aria-atomic="true">
-          <p v-if="error" id="user-reports-error" data-testid="user-reports-error" role="alert" class="flex items-start gap-2 text-sm text-error">
-            <AppIcon :name="ICONS.status.error" size="sm" class="mt-0.5 shrink-0" />
-            <span class="select-text">{{ error }}</span>
-          </p>
-        </div>
+        <p v-if="error" id="user-reports-error" data-testid="user-reports-error" class="flex items-start gap-2 text-sm text-error">
+          <AppIcon :name="ICONS.status.error" size="sm" class="mt-0.5 shrink-0" />
+          <span class="select-text">{{ error }}</span>
+        </p>
       </template>
       </div>
     </div>
@@ -196,6 +194,7 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { toolsApi, type UserReportInput } from '@/api/tools'
 import { useToast } from '@/composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { formatActionError } from '@/composables/useActionError'
 import { useTablist } from '@/composables/useTablist'
 import { useFieldError } from '@/composables/useFieldError'
@@ -213,6 +212,7 @@ const emit = defineEmits<{
 }>()
 
 const toast = useToast()
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
 
 
 const mode = ref<'bug' | 'feedback'>(props.initialMode === 'feedback' ? 'feedback' : 'bug')
@@ -242,6 +242,18 @@ const feedbackMessageField = useFieldError({
 
 const submitLabel = computed(() => (mode.value === 'bug' ? 'Submit report' : 'Send feedback'))
 const savedTitle = computed(() => (savedKind.value === 'bug_report' ? 'Bug report saved' : 'Feedback saved'))
+
+watch(savedPath, (path) => {
+  if (path) {
+    announcePolite(`${savedTitle.value}. Written to ${path}`)
+  }
+})
+
+watch(error, (msg) => {
+  if (msg) {
+    announceAssertive(msg)
+  }
+})
 
 /** Reset every field so each submission starts from a clean form. */
 function resetForm() {

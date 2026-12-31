@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import LogsView from '../../views/LogsView.vue'
 import { useLogs, resetLogs, flushPendingLogs, MAX_LOG_ENTRIES } from '@/composables/useLogs'
+import { useLiveAnnouncer, resetLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { useToast, useDialog } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 import * as clipboard from '@/utils/clipboard'
@@ -338,7 +339,9 @@ describe('LogsView.vue', () => {
     await flushPromises()
 
     const errorBlock = wrapper.get('[data-testid="logs-load-error"]')
-    expect(errorBlock.find('[role="alert"]').exists()).toBe(true)
+    expect(errorBlock.find('.error-message').exists()).toBe(true)
+    expect(useLiveAnnouncer().assertiveMessage.value.length).toBeGreaterThan(0)
+    resetLiveAnnouncer()
     expect(logAttempts).toBe(1)
     expect(enrichmentAttempts).toBe(1)
     expect(loggingStatusAttempts).toBe(1)
@@ -387,7 +390,9 @@ describe('LogsView.vue', () => {
     await flushPromises()
 
     const banner = wrapper.get('[data-testid="logs-refresh-error"]')
-    expect(banner.attributes('role')).toBe('alert')
+    expect(banner.classes('error-message')).toBe(true)
+    expect(useLiveAnnouncer().assertiveMessage.value.length).toBeGreaterThan(0)
+    resetLiveAnnouncer()
     expect(wrapper.find('[data-testid="logs-load-error"]').exists()).toBe(false)
     expect(wrapper.findAll('[data-testid="log-row"]')).toHaveLength(1)
 

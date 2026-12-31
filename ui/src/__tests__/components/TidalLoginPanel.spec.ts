@@ -8,6 +8,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 import { TauriEvents } from '@/api/tauri'
 import TidalLoginPanel from '@/components/TidalLoginPanel.vue'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 
 const LINK = 'https://login.tidal.com/authorize?client_id=test'
 
@@ -36,6 +37,7 @@ async function mountPanel() {
 describe('TidalLoginPanel (#800)', () => {
   beforeEach(() => {
     resetMocks()
+    resetLiveAnnouncer()
     vi.clearAllMocks()
   })
 
@@ -76,7 +78,8 @@ describe('TidalLoginPanel (#800)', () => {
     await wrapper.find('[data-testid="tidal-login-open-browser"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[role="alert"]').text()).toContain('Could not open the browser')
+    expect(wrapper.find('[data-testid="tidal-login-error"]').text()).toContain('Could not open the browser')
+    expect(useLiveAnnouncer().assertiveMessage.value).toContain('Could not open the browser')
     expect(wrapper.find('[data-testid="tidal-login-link"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -149,7 +152,8 @@ describe('TidalLoginPanel (#800)', () => {
     await wrapper.find('[data-testid="tidal-login-submit"]').trigger('click')
     await flushPromises()
 
-    const alertText = wrapper.find('[role="alert"]').text()
+    const alertText = wrapper.find('[data-testid="tidal-login-error"]').text()
+    expect(useLiveAnnouncer().assertiveMessage.value).toBe(alertText)
     expect(alertText).toContain('[URL hidden]')
     expect(alertText).toContain('[credential hidden]')
     expect(alertText).not.toContain('https://login.tidal.com')

@@ -6,14 +6,12 @@
   <section
     class="toast-system pointer-events-none"
     aria-label="Notifications"
-    aria-live="polite"
   >
     <TransitionGroup name="toast">
       <div
         v-for="toast in visibleToasts"
         :key="toast.id"
         :class="['toast pointer-events-auto', `toast-${toast.type}`]"
-        :role="toast.type === 'error' ? 'alert' : 'status'"
         @mouseenter="pauseToast(toast.id)"
         @mouseleave="resumeToast(toast.id)"
         @focusin="pauseToast(toast.id)"

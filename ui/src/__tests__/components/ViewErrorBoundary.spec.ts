@@ -77,10 +77,11 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
     await flushPromises()
     await nextTick()
 
-    const alert = wrapper.find('#page-content [role="alert"]')
+    const alert = wrapper.find('#page-content [data-testid="view-error-boundary"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('This view ran into a problem')
     expect(alert.text()).toContain('Library could not finish rendering')
+    expect(wrapper.find('[data-testid="live-announcer-assertive"]').text()).toContain('This view ran into a problem')
 
     // Outer desktop shell stays mounted and interactive
     expect(wrapper.findComponent(AppHeader).exists()).toBe(true)
@@ -102,7 +103,7 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
     await flushPromises()
     await nextTick()
 
-    expect(wrapper.find('#page-content [role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('#page-content [data-testid="view-error-boundary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="recovered-library"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -134,16 +135,17 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
     await flushPromises()
     await nextTick()
 
-    const alert = wrapper.find('#page-content [role="alert"]')
+    const alert = wrapper.find('#page-content [data-testid="view-error-boundary"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('Downloads could not finish rendering')
+    expect(wrapper.find('[data-testid="live-announcer-assertive"]').text()).toContain('Downloads could not finish rendering')
 
     shouldThrow = false
     await wrapper.find('[data-testid="view-error-reload"]').trigger('click')
     await flushPromises()
     await nextTick()
 
-    expect(wrapper.find('#page-content [role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('#page-content [data-testid="view-error-boundary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="recovered-downloads"]').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -312,10 +314,11 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
     await flushPromises()
     await nextTick()
 
-    const alert = wrapper.find('#page-content [role="alert"]')
+    const alert = wrapper.find('#page-content [data-testid="view-error-boundary"]')
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('Could not load this view')
     expect(alert.text()).toContain('Settings could not be loaded')
+    expect(wrapper.find('[data-testid="live-announcer-assertive"]').text()).toContain('Could not load this view')
     expect(wrapper.find('[data-testid="view-error-reload"]').text()).toContain('Retry')
 
     // Click Retry -> re-runs the failed route navigation and mounts Settings
@@ -325,7 +328,7 @@ describe('ViewErrorBoundary and global runtime error capture', () => {
 
     expect(chunkAttempts).toBe(2)
     expect(router.currentRoute.value.path).toBe('/settings')
-    expect(wrapper.find('#page-content [role="alert"]').exists()).toBe(false)
+    expect(wrapper.find('#page-content [data-testid="view-error-boundary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="settings-loaded"]').exists()).toBe(true)
 
     cleanups.forEach((fn) => fn())

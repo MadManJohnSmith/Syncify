@@ -92,8 +92,6 @@
         <!-- Live import progress -->
         <div
           v-if="mbDumpImporting || mbDumpProgress"
-          role="status"
-          aria-live="polite"
           data-testid="mb-catalog-progress"
           class="p-3 bg-shell border border-line rounded-lg space-y-2"
         >
@@ -113,8 +111,6 @@
         <!-- Completion message -->
         <div
           v-if="mbDumpSuccessMessage"
-          role="status"
-          aria-live="polite"
           data-testid="mb-catalog-success"
           class="p-3 bg-ok/10 border border-ok/30 rounded-lg text-xs text-ink flex items-center gap-2"
         >
@@ -125,7 +121,6 @@
         <!-- Error message -->
         <div
           v-if="mbDumpErrorMessage"
-          role="alert"
           data-testid="mb-catalog-error"
           class="p-3 bg-error/10 border border-error/30 rounded-lg text-xs text-ink flex items-center gap-2"
         >
@@ -464,7 +459,6 @@
       </p>
       <p
         v-if="enrichment.errorMessage.value"
-        role="alert"
         data-testid="enrichment-error"
         class="p-3 rounded-lg border border-error/30 bg-error/10 text-xs text-ink break-words select-text"
       >
@@ -653,7 +647,7 @@
         <div v-if="tempo.errorMessage.value" class="p-3 bg-error/10 border border-error/30 rounded-lg text-xs text-ink flex items-center justify-between">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-[18px] text-error">error</span>
-            <span>{{ tempo.errorMessage.value }}</span>
+            <span class="select-text">{{ tempo.errorMessage.value }}</span>
           </div>
         </div>
 
@@ -686,7 +680,8 @@
 <script setup lang="ts">
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import StatusIndicator, { type StatusTone } from '@/components/ui/StatusIndicator.vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { open } from '@tauri-apps/plugin-dialog'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { TauriEvents } from '@/api/tauri'
@@ -717,6 +712,43 @@ function openScrobblingSettings() {
 const metadataSettings = useMetadataSettings()
 const enrichment = useIncrementalEnrichment()
 const tempo = useTempoAnalysis()
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
+
+watch(
+  () => tempo.lastSummary.value,
+  (summary) => {
+    if (!summary) return
+    announcePolite(
+      `Analysis complete: ${summary.analyzed} tagged, ${summary.low_confidence} low confidence, ${summary.skipped} skipped.`,
+    )
+  },
+)
+
+watch(
+  () => tempo.errorMessage.value,
+  (msg) => {
+    if (msg) announceAssertive(msg)
+  },
+)
+
+watch(
+  () => enrichment.errorMessage.value,
+  (msg) => {
+    if (msg) announceAssertive(msg)
+  },
+)
+
+watch(
+  () => enrichment.jobSummary.value?.status,
+  (status, prevStatus) => {
+    const summary = enrichment.jobSummary.value
+    if (status === 'completed' && status !== prevStatus && summary) {
+      announcePolite(
+        `Enriched ${summary.modifiedTracks} tracks (${summary.skippedCompleteTracks} skipped).`,
+      )
+    }
+  },
+)
 
 function enrichmentStatusTone(status: TrackEnrichmentStatus): StatusTone {
   if (status === 'persisted' || status === 'partial') return 'ok'
@@ -760,6 +792,14 @@ const mbDumpProgress = ref<MbDumpProgress | null>(null)
 const mbDumpSuccessMessage = ref('')
 const mbDumpErrorMessage = ref('')
 const mbDumpState = ref<MbDumpImportState | null>(null)
+
+watch(mbDumpSuccessMessage, (msg) => {
+  if (msg) announcePolite(msg)
+})
+
+watch(mbDumpErrorMessage, (msg) => {
+  if (msg) announceAssertive(msg)
+})
 
 let unlistenMbDumpProgress: UnlistenFn | null = null
 let unmounted = false

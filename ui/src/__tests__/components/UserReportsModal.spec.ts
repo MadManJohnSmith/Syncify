@@ -17,6 +17,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import UserReportsModal from '@/components/UserReportsModal.vue'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 
 const { saveUserReport, toastSuccess, toastError } = vi.hoisted(() => ({
     saveUserReport: vi.fn(),
@@ -140,10 +141,12 @@ describe('UserReportsModal — bug report and feedback really save (FE-8)', () =
 
         const errorEl = document.querySelector('[data-testid="user-reports-error"]') as HTMLElement
         expect(errorEl).not.toBeNull()
-        expect(errorEl.getAttribute('role')).toBe('alert')
+        expect(errorEl.getAttribute('role')).toBeNull()
+        expect(useLiveAnnouncer().assertiveMessage.value).toBe('Describe the bug before saving the report.')
         expect(errorEl.id).toBe('user-reports-error')
         expect(bugArea.getAttribute('aria-invalid')).toBe('true')
         expect(bugArea.getAttribute('aria-describedby')).toBe('user-reports-error')
+        resetLiveAnnouncer()
 
         // Switching to feedback clears error and links feedback textarea on empty submit.
         clickByText('Feedback')

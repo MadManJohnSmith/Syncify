@@ -5,7 +5,7 @@
     data-testid="download-jobs-panel"
     aria-label="Download jobs"
   >
-    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 page-gutter py-2 text-warn" data-testid="queue-paused-banner" role="status" aria-live="polite" aria-atomic="true">
+    <div v-if="paused" class="flex items-center gap-3 bg-warn/10 page-gutter py-2 text-warn" data-testid="queue-paused-banner">
       <span class="material-symbols-outlined text-[16px]">pause</span>
       <span class="font-semibold">The queue is paused. Nothing new downloads until you resume.</span>
       <button type="button" data-testid="queue-resume" :disabled="busy" class="min-h-8 rounded-lg border border-warn/40 px-3 py-1 text-xs font-semibold hover:bg-warn/10 disabled:opacity-50" @click="$emit('resume')">
@@ -70,9 +70,6 @@
           <span v-if="liveStats(job)" class="text-ink-2 tabular-nums" data-testid="job-speed">{{ liveStats(job) }}</span>
           <span
             :class="['w-16 text-[10px] font-bold uppercase', statusMeta(job).textClass]"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
             data-testid="job-status"
           >{{ statusMeta(job).label }}</span>
           <button
@@ -104,8 +101,9 @@
 <script setup lang="ts">
 import { qualityTierLabel } from '@/utils/downloadQuality'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
-import { computed } from 'vue'
+import { computed, watch } from 'vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import type { DownloadJob, DownloadJobProgress, DownloadJobStatus } from '@/api/downloadJobs'
 import { formatServiceName } from '@/utils/serviceMetadata'
 import { formatEta, formatSpeed } from '@/utils/downloadRow'
@@ -151,6 +149,43 @@ const STATUS_META: Record<DownloadJobStatus, { label: string; textClass: string 
 
 const terminalCount = computed(
   () => props.jobs.filter((job) => isTerminal(statusMeta(job).status)).length,
+)
+
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
+
+watch(
+  () => props.paused,
+  (isPaused, wasPaused) => {
+    if (isPaused && !wasPaused) {
+      announcePolite('The queue is paused. Nothing new downloads until you resume.')
+    }
+  },
+  { immediate: true },
+)
+
+const lastJobStatuses = new Map<number, DownloadJobStatus>()
+watch(
+  () => props.jobs.map((job) => ({ id: job.id, title: jobTitle(job), meta: statusMeta(job) })),
+  (entries) => {
+    const activeIds = new Set<number>()
+    for (const entry of entries) {
+      activeIds.add(entry.id)
+      const prev = lastJobStatuses.get(entry.id)
+      if (prev !== undefined && prev !== entry.meta.status && isTerminal(entry.meta.status)) {
+        const msg = `${entry.title}: ${entry.meta.label}`
+        if (entry.meta.status === 'failed') {
+          announceAssertive(msg)
+        } else {
+          announcePolite(msg)
+        }
+      }
+      lastJobStatuses.set(entry.id, entry.meta.status)
+    }
+    for (const id of Array.from(lastJobStatuses.keys())) {
+      if (!activeIds.has(id)) lastJobStatuses.delete(id)
+    }
+  },
+  { immediate: true },
 )
 
 function isTerminal(status: DownloadJobStatus): boolean {

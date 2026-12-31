@@ -702,7 +702,7 @@ describe('DashboardView.vue — listening', () => {
     expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
     expect(wrapper.findAll('.stat-card')).toHaveLength(6)
     await wrapper.get('[data-testid="listening-tab-tracks"]').trigger('click')
-    const alert = wrapper.get('[data-testid="top-tracks"] [role="alert"]')
+    const alert = wrapper.get('[data-testid="top-tracks"] .error-message')
     expect(alert.find('p').text()).toBe('Could not load listening stats: no such table')
 
     const before = calls
@@ -960,7 +960,7 @@ describe('DashboardView.vue — providers', () => {
     const wrapper = mount(DashboardView)
     await flushPromises()
 
-    const alert = wrapper.get('[data-testid="providers-panel"] [role="alert"]')
+    const alert = wrapper.get('[data-testid="providers-panel"] .error-message')
     expect(alert.find('p').text()).toBe('Could not load providers: locked')
     expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
   })

@@ -177,7 +177,8 @@ import {
   type SettingsCategory,
   type SettingsCategoryGroup,
 } from './settings/settingsCategories'
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { useTablist } from '@/composables/useTablist'
 import { useRoute } from 'vue-router'
 import { useRouteQuery } from '@/composables/useRouteQuery'
@@ -208,6 +209,7 @@ import SettingsAdvanced from './settings/SettingsAdvanced.vue'
 
 const route = useRoute()
 const toast = useToast()
+const { announcePoliteDebounced, cancelDebouncedAnnouncement } = useLiveAnnouncer()
 const downloadSettings = useDownloadSettings()
 const lyricsSettings = useLyricsSettings()
 const advancedSettings = useAdvancedSettings()
@@ -290,6 +292,31 @@ watch(visibleCategories, (next) => {
   if (next.length > 0 && !next.some(c => c.id === activeCategory.value)) {
     activeCategory.value = next[0].id
   }
+})
+
+watch(
+  [normalizedSearch, () => visibleCategories.value.length],
+  ([query, count], prev) => {
+    const prevQuery = prev?.[0] ?? ''
+    if (!query) {
+      if (prevQuery) {
+        cancelDebouncedAnnouncement('settings-search')
+      }
+      return
+    }
+    if (count === 0) {
+      announcePoliteDebounced('settings-search', `No settings match "${searchQuery.value.trim()}".`)
+    } else {
+      announcePoliteDebounced(
+        'settings-search',
+        `${count} settings ${count === 1 ? 'category' : 'categories'} found.`,
+      )
+    }
+  },
+)
+
+onUnmounted(() => {
+  cancelDebouncedAnnouncement('settings-search')
 })
 
 function selectGroup(group: CategoryGroup) {

@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import SettingsMetadata from '@/views/settings/SettingsMetadata.vue';
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer';
 import { useMetadataSettings } from '@/composables/useMetadataSettings';
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation';
 import * as settingsApi from '@/api/settings';
@@ -183,7 +184,6 @@ describe('Settings → Metadata: Offline MusicBrainz Catalog', () => {
         await flushPromises();
 
         const progress = wrapper.get('[data-testid="mb-catalog-progress"]');
-        expect(progress.attributes('role')).toBe('status');
         expect(progress.text()).toMatch(/Importing Artist credits: 500 of 1[,.]000 entries/);
         expect(progress.text()).toMatch(/50%/);
 
@@ -196,9 +196,10 @@ describe('Settings → Metadata: Offline MusicBrainz Catalog', () => {
         await flushPromises();
 
         const success = wrapper.get('[data-testid="mb-catalog-success"]');
-        expect(success.attributes('role')).toBe('status');
+        expect(useLiveAnnouncer().politeMessage.value).toMatch(/1[,.]200 recordings/);
         expect(success.text()).toMatch(/1[,.]200 recordings/);
         expect(wrapper.find('[data-testid="mb-catalog-progress"]').exists()).toBe(false);
+        resetLiveAnnouncer();
 
         wrapper.unmount();
 
@@ -228,8 +229,9 @@ describe('Settings → Metadata: Offline MusicBrainz Catalog', () => {
         await flushPromises();
 
         const alert = wrapper.get('[data-testid="mb-catalog-error"]');
-        expect(alert.attributes('role')).toBe('alert');
+        expect(useLiveAnnouncer().assertiveMessage.value).toMatch(/Corrupted archive/);
         expect(alert.text()).toMatch(/Corrupted archive/);
+        resetLiveAnnouncer();
         wrapper.unmount();
     });
 });

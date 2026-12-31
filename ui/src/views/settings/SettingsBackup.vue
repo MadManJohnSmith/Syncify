@@ -128,7 +128,6 @@
           v-if="accountsAwaitingReauth.length > 0"
           class="mt-2 p-3 rounded-lg bg-warn/10 border border-warn/30 space-y-2"
           data-testid="backup-awaiting-reauth"
-          role="status"
         >
           <p class="text-xs font-semibold text-ink flex items-center gap-2">
             <span class="material-symbols-outlined text-[16px] text-warn">key_off</span>
@@ -392,6 +391,7 @@ import {
 } from '@/api/library'
 import { open } from '@tauri-apps/plugin-dialog'
 import { confirm, confirmDestructive, useToast } from '@/composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { reloadSettingsAfterRestore } from '@/composables/reloadSettings'
 import { copyText } from '@/utils/clipboard'
 import { nextFormId } from '@/utils/formId'
@@ -399,6 +399,7 @@ import { nextFormId } from '@/utils/formId'
 const formId = nextFormId('settings-backup')
 
 const toast = useToast()
+const { announcePolite } = useLiveAnnouncer()
 const isExporting = ref(false)
 const isImporting = ref(false)
 const isReconciling = ref(false)
@@ -451,6 +452,7 @@ async function handleExport() {
     const res = await exportLibrary()
     lastExportResult.value = { ...res, savedAt: new Date().toISOString() }
     saveStoredJson(STORAGE_EXPORT_KEY, lastExportResult.value)
+    announcePolite(`Backup exported successfully: ${res.tracks_count} tracks, ${res.albums_count} albums, ${res.artists_count} artists, ${res.playlists_count} playlists.`)
     if (res.tracks_count === 0) toast.warning('Backup file has no tracks', 'Your library is empty, so the backup holds settings only.')
     else toast.success(`Exported ${res.tracks_count} tracks to backup file`)
   } catch (e: any) {
@@ -475,6 +477,11 @@ async function restoreFrom(path: string, ignoreChecksumError?: boolean) {
   const res = await importLibrary(path, ignoreChecksumError)
   lastImportResult.value = { ...res, savedAt: new Date().toISOString() }
   saveStoredJson(STORAGE_IMPORT_KEY, lastImportResult.value)
+  const reauthCount = res.accounts_awaiting_reauth?.length ?? 0
+  const reauthNote = reauthCount > 0
+    ? ` ${reauthCount} account(s) require re-authentication.`
+    : ''
+  announcePolite(`${res.message}${reauthNote}`)
   toast.success(res.message)
   try {
     await reloadSettingsAfterRestore()

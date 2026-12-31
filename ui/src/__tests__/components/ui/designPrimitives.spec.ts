@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import {
   BaseModal,
   PopoverPanel,
@@ -104,14 +105,20 @@ describe('SelectionBar', () => {
 })
 
 describe('ShellBanner', () => {
-  it('uses alert role for errors, status otherwise, and emits dismiss', async () => {
+  it('announces assertively for errors, politely otherwise, omits conditional role, and emits dismiss', async () => {
+    resetLiveAnnouncer()
+    const { politeMessage, assertiveMessage } = useLiveAnnouncer()
+
     const info = mount(ShellBanner, { props: { tone: 'info' }, slots: { default: 'Notice' } })
-    expect(info.attributes('role')).toBe('status')
+    expect(info.attributes('role')).toBeUndefined()
+    expect(politeMessage.value).toBe('Notice')
 
     const err = mount(ShellBanner, { props: { tone: 'error', dismissible: true }, slots: { default: 'Failure' } })
-    expect(err.attributes('role')).toBe('alert')
+    expect(err.attributes('role')).toBeUndefined()
+    expect(assertiveMessage.value).toBe('Failure')
     await err.get('.shell-banner__dismiss').trigger('click')
     expect(err.emitted('dismiss')).toHaveLength(1)
+    resetLiveAnnouncer()
   })
 })
 

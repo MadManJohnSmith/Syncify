@@ -688,7 +688,7 @@
                   data-testid="playlist-push-readonly"
                   class="mt-3"
                 >
-                  <ShellBanner tone="warn">
+                  <ShellBanner tone="warn" :announce="false">
                     Provider wins is read-only: every sync replaces this playlist with the
                     provider's copy, so your changes can't be sent back. Change Conflict mode to
                     Editable or Local wins to send them.

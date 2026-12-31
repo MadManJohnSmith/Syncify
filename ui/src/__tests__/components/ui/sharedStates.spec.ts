@@ -13,9 +13,11 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import ConfirmDialog from '@/components/ui/ConfirmDialog.vue'
 import FilterBar from '@/components/ui/FilterBar.vue'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 
 afterEach(() => {
   document.body.innerHTML = ''
+  resetLiveAnnouncer()
   vi.restoreAllMocks()
 })
 
@@ -59,14 +61,16 @@ describe('ErrorMessage', () => {
     expect(wrapper.emitted('retry')).toHaveLength(1)
   })
 
-  it('renders an optional id on the alert container while preserving role="alert"', () => {
+  it('renders an optional id on the error container and announces assertively via LiveAnnouncer', () => {
+    const { assertiveMessage } = useLiveAnnouncer()
     const wrapper = mount(ErrorMessage, {
       props: { id: 'form-inline-error', title: 'Track title is required', variant: 'inline' },
     })
-    const alert = wrapper.find('#form-inline-error')
-    expect(alert.exists()).toBe(true)
-    expect(alert.attributes('role')).toBe('alert')
-    expect(alert.text()).toContain('Track title is required')
+    const container = wrapper.find('#form-inline-error')
+    expect(container.exists()).toBe(true)
+    expect(container.attributes('role')).toBeUndefined()
+    expect(container.text()).toContain('Track title is required')
+    expect(assertiveMessage.value).toBe('Track title is required')
   })
 })
 

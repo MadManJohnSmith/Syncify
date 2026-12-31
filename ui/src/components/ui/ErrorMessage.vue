@@ -8,10 +8,11 @@
  * - `card`: bordered card inside a page (History Load Failed);
  * - `inline`: one compact row in a form, list or modal.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
 import { ICONS } from '@/design/icons'
 import { useCopy } from '@/composables/useCopy'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 
 const props = withDefaults(
   defineProps<{
@@ -21,6 +22,8 @@ const props = withDefaults(
     /** Raw error text (stack, HTTP body); hidden behind "Show details". */
     detail?: string
     variant?: 'block' | 'card' | 'inline'
+    /** Announce the error through the persistent LiveAnnouncer on mount and text changes. */
+    announce?: boolean
     retryLabel?: string
     /** data-testid for the retry button, for views whose tests click it. */
     retryTestid?: string
@@ -28,18 +31,30 @@ const props = withDefaults(
     /** data-testid for the secondary action button. */
     secondaryTestid?: string
   }>(),
-  { variant: 'card' },
+  { variant: 'card', announce: true },
 )
 
 defineEmits<{ retry: []; secondary: [] }>()
 
 const open = ref(false)
 const { copied, copy } = useCopy()
+const { announceAssertive } = useLiveAnnouncer()
 const fullText = computed(() => [props.title, props.message, props.detail].filter(Boolean).join('\n'))
+const announcementText = computed(() => [props.title, props.message].filter(Boolean).join('. '))
+
+watch(
+  [() => props.announce, announcementText],
+  ([shouldAnnounce, text]) => {
+    if (shouldAnnounce && text) {
+      announceAssertive(text)
+    }
+  },
+  { immediate: true },
+)
 </script>
 
 <template>
-  <div :id="id" class="error-message" :class="`is-${variant}`" role="alert">
+  <div :id="id" class="error-message" :class="`is-${variant}`">
     <span class="error-tile"><AppIcon :name="ICONS.status.error" :size="variant === 'inline' ? 'sm' : 'lg'" /></span>
     <div class="error-body">
       <p class="error-title select-text">{{ title }}</p>

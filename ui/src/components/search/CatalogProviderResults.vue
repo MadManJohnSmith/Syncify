@@ -237,6 +237,7 @@
 </template>
 
 <script setup lang="ts">
+import { watch } from 'vue'
 import { formatServiceName } from '@/utils/serviceMetadata'
 /**
  * P10b (#409): resultados de la pestaña de proveedores.
@@ -248,6 +249,7 @@ import { formatServiceName } from '@/utils/serviceMetadata'
  */
 import TrackCover from '@/components/TrackCover.vue'
 import { AppBadge, AppIcon, EmptyState, ShellBanner, StretchedButton } from '@/components/ui'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { ICONS } from '@/design/icons'
 import { catalogCapabilityLabel, catalogDownloadTitle } from '@/utils/catalogCapability'
 import { catalogFailureLabel } from '@/utils/catalogFailure'
@@ -279,6 +281,49 @@ const emit = defineEmits<{
   openArtist: [artist: CatalogArtist, provider: CatalogProviderSearch]
   retry: []
 }>()
+
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
+
+watch(
+  () => props.error,
+  (err) => {
+    if (err) {
+      announceAssertive(`Catalog search failed: ${err}`)
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => props.response,
+  (response) => {
+    if (!response || props.error) return
+    if (response.providers.length === 0) {
+      announcePolite('No catalog providers available.')
+      return
+    }
+    if (response.providers.every(isEmptyAndHealthy)) {
+      announcePolite(`No catalog results found for "${response.query}".`)
+      return
+    }
+    let trackCount = 0
+    let albumCount = 0
+    let artistCount = 0
+    for (const provider of response.providers) {
+      trackCount += items(provider.tracks).length
+      albumCount += items(provider.albums).length
+      artistCount += items(provider.artists).length
+    }
+    const parts: string[] = []
+    if (trackCount > 0) parts.push(`${trackCount} ${trackCount === 1 ? 'track' : 'tracks'}`)
+    if (albumCount > 0) parts.push(`${albumCount} ${albumCount === 1 ? 'album' : 'albums'}`)
+    if (artistCount > 0) parts.push(`${artistCount} ${artistCount === 1 ? 'artist' : 'artists'}`)
+    if (parts.length > 0) {
+      announcePolite(`Catalog search found ${parts.join(', ')} for "${response.query}".`)
+    }
+  },
+  { immediate: true },
+)
 
 function sections(provider: CatalogProviderSearch) {
   return [provider.tracks, provider.albums, provider.artists]
