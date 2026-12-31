@@ -8,15 +8,28 @@
 import { formatActionError } from '@/composables/useActionError'
 import { computed, readonly, ref } from 'vue'
 
-export type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
+export type SaveStatus = 'idle' | 'saving' | 'saved' | 'restored' | 'error'
+
+const RESTORED_BADGE_MS = 5000
 
 const pending = ref(0)
 const failure = ref<string | null>(null)
 const savedOnce = ref(false)
+const restored = ref(false)
+let restoredTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearRestored(): void {
+    if (restoredTimer !== null) {
+        clearTimeout(restoredTimer)
+        restoredTimer = null
+    }
+    restored.value = false
+}
 
 const status = computed<SaveStatus>(() => {
     if (pending.value > 0) return 'saving'
     if (failure.value !== null) return 'error'
+    if (restored.value) return 'restored'
     return savedOnce.value ? 'saved' : 'idle'
 })
 
@@ -26,11 +39,25 @@ function messageOf(error: unknown): string {
 
 /** Un valor rechazado antes de guardar, o un fallo que no pasó por `trackSave`. */
 export function reportSaveError(message: string): void {
+    clearRestored()
     failure.value = message
+}
+
+/** Muestra brevemente el estado "Defaults restored" tras un reset completo. */
+export function markDefaultsRestored(): void {
+    clearRestored()
+    failure.value = null
+    savedOnce.value = false
+    restored.value = true
+    restoredTimer = setTimeout(() => {
+        restoredTimer = null
+        restored.value = false
+    }, RESTORED_BADGE_MS)
 }
 
 /** Registra una escritura. El fallo queda visible y se relanza. */
 export async function trackSave<T>(write: Promise<T>): Promise<T> {
+    clearRestored()
     // Una tanda nueva borra el error de la anterior.
     if (pending.value === 0) failure.value = null
     pending.value += 1
@@ -47,6 +74,7 @@ export async function trackSave<T>(write: Promise<T>): Promise<T> {
 }
 
 export function resetSaveStatus(): void {
+    clearRestored()
     failure.value = null
     savedOnce.value = false
 }

@@ -1,4 +1,5 @@
 import { ref, readonly, computed } from 'vue'
+import type { IconName } from '@/design/icons'
 
 // Types
 export interface ToastAction {
@@ -477,12 +478,24 @@ function clearAllHistory() {
 export type DialogVariant = 'info' | 'warning' | 'danger'
 export type DialogKind = 'alert' | 'confirm' | 'prompt'
 
+export interface DialogDetailItem {
+    label: string
+    value: string
+}
+
+export interface DialogDetails {
+    title: string
+    items: DialogDetailItem[]
+}
+
 export interface DialogRequest {
     id: string
     kind: DialogKind
     variant: DialogVariant
+    icon?: IconName
     title: string
     message?: string
+    details?: DialogDetails
     placeholder?: string
     defaultValue: string
     confirmLabel: string
@@ -492,6 +505,8 @@ export interface DialogRequest {
 export interface DialogOptions {
     title?: string
     message?: string
+    icon?: IconName
+    details?: DialogDetails
     variant?: DialogVariant
     confirmLabel?: string
     cancelLabel?: string
@@ -516,8 +531,10 @@ function openDialog(kind: DialogKind, message: string, options: DialogOptions = 
         id,
         kind,
         variant: options.variant ?? (kind === 'confirm' ? 'warning' : 'info'),
+        icon: options.icon,
         title: options.title ?? body,
         message: options.title ? body : undefined,
+        details: options.details,
         placeholder: options.placeholder,
         defaultValue: options.defaultValue ?? '',
         confirmLabel: options.confirmLabel ?? (kind === 'alert' ? 'OK' : 'Confirm'),

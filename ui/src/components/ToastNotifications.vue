@@ -117,6 +117,7 @@
     :title-id="dialogTitleId"
     :message="activeDialog?.message || undefined"
     :tone="dialogTone"
+    :icon="activeDialog?.icon"
     :confirm-label="activeDialog?.confirmLabel"
     :cancel-label="activeDialog?.cancelLabel"
     :hide-cancel="activeDialog?.kind === 'alert'"
@@ -124,6 +125,18 @@
     @confirm="acceptDialog"
     @cancel="cancelDialog"
   >
+    <div
+      v-if="activeDialog?.details"
+      class="dialog-details"
+      data-testid="confirm-dialog-details"
+    >
+      <p class="dialog-details-title">{{ activeDialog.details.title }}</p>
+      <ul class="dialog-details-list">
+        <li v-for="item in activeDialog.details.items" :key="item.label">
+          {{ item.label }}: <span class="dialog-details-value">{{ item.value }}</span>
+        </li>
+      </ul>
+    </div>
     <input
       v-if="activeDialog?.kind === 'prompt'"
       ref="dialogInput"
@@ -461,6 +474,36 @@ function handleAction(toast: { id: string }, action: { handler: () => void }) {
 
 .animate-spin {
   animation: spin 1s linear infinite;
+}
+
+/* Structured summary box inside the shared ConfirmDialog */
+.dialog-details {
+  margin-top: var(--space-3-5, 14px);
+  padding: var(--space-3, 12px) var(--space-3-5, 14px);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-lowest);
+}
+.dialog-details-title {
+  margin-bottom: var(--space-1-5, 6px);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-1);
+}
+.dialog-details-list {
+  margin: 0;
+  padding-left: 1rem;
+  list-style: disc;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.dialog-details-value {
+  font-weight: 500;
+  color: var(--text-1);
 }
 
 /* Prompt field inside the shared ConfirmDialog */

@@ -27,18 +27,53 @@ vi.mock('@/composables/useToast', async (importOriginal) => {
 
 import { mockInvoke, resetMocks } from '../setup'
 import SettingsView from '@/views/SettingsView.vue'
+import { useTheme, STORAGE_KEY, DYNAMIC_COVER_KEY } from '@/composables/useTheme'
+import { useDensity, DENSITY_STORAGE_KEY, resetDensityForTests } from '@/composables/useDensity'
+import { useTint, TINT_STORAGE_KEY } from '@/composables/useTint'
 
 describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
   let invoked: Array<{ command: string; args?: Record<string, unknown> }>
+  let kvStore: Record<string, string>
+  let failSaveBatch: boolean
 
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
+    localStorage.clear()
+    resetDensityForTests()
     confirmMock.mockResolvedValue(true)
     invoked = []
+    failSaveBatch = false
+    kvStore = {
+      [STORAGE_KEY]: 'camaleon',
+      [DENSITY_STORAGE_KEY]: 'compact',
+      [DYNAMIC_COVER_KEY]: 'true',
+      [TINT_STORAGE_KEY]: '0.35',
+    }
 
     mockInvoke((command, args) => {
       invoked.push({ command, args })
+      if (command === 'reset_to_defaults' && args?.settingsType === 'all') {
+        kvStore = {
+          [STORAGE_KEY]: 'syncify',
+          [DENSITY_STORAGE_KEY]: 'cozy',
+          [DYNAMIC_COVER_KEY]: 'false',
+          [TINT_STORAGE_KEY]: '1',
+        }
+        return 'ok'
+      }
+      if (command === 'get_kv_settings') {
+        const keys = (args?.keys as string[]) || []
+        const out: Record<string, string> = {}
+        for (const k of keys) {
+          if (k in kvStore) out[k] = kvStore[k]
+        }
+        return out
+      }
+      if (command === 'save_settings_batch') {
+        if (failSaveBatch) throw new Error('disk full')
+        return null
+      }
       if (command === 'get_services') return []
       if (command === 'get_accounts') return []
       if (command === 'get_service_statuses') return []
@@ -92,11 +127,38 @@ describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
   }
 
   it('asks the backend for the full reset without re-seeding from the client', async () => {
-    await reset()
+    const theme = useTheme()
+    const density = useDensity()
+    const tint = useTint()
+
+    theme.setTheme('camaleon')
+    theme.setDynamicCover(true)
+    density.setDensity('compact')
+    tint.setTintIntensity(0.35)
+    invoked = []
+
+    const wrapper = await reset()
 
     const resets = callsTo('reset_to_defaults')
     expect(resets.length).toBeGreaterThanOrEqual(1)
     expect(resets.some(c => c.args?.settingsType === 'all')).toBe(true)
+
+    // Confirmation dialog explains that appearance settings also reset.
+    expect(confirmMock).toHaveBeenCalledWith(
+      expect.stringMatching(/application and appearance settings/i),
+      expect.objectContaining({
+        title: 'Reset all settings',
+        confirmLabel: 'Reset all settings',
+        details: expect.objectContaining({
+          items: expect.arrayContaining([
+            { label: 'Theme', value: 'Syncify' },
+            { label: 'Spacing density', value: 'Cozy' },
+            { label: 'Dynamic cover color', value: 'Off' },
+            { label: 'Chameleon tint intensity', value: '100%' },
+          ]),
+        }),
+      }),
+    )
 
     // SB00: la compensación en cliente se retiró. Ninguna de estas llamadas
     // es parte del reset; si reaparecen, el reset volvió a depender de la UI.
@@ -106,5 +168,60 @@ describe('SettingsView — Reset to Defaults es backend puro (SB00)', () => {
     expect(callsTo('reorder_service_priorities')).toHaveLength(0)
     expect(callsTo('reorder_lyrics_providers')).toHaveLength(0)
     expect(callsTo('update_lyrics_provider')).toHaveLength(0)
+    expect(callsTo('save_setting')).toHaveLength(0)
+
+    // Appearance composables, DOM, and localStorage are back at defaults.
+    expect(theme.current.value).toBe('syncify')
+    expect(document.documentElement.dataset.theme).toBe('syncify')
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('syncify')
+
+    expect(theme.dynamicCoverEnabled.value).toBe(false)
+    expect(document.documentElement.dataset.dynamicCover).toBe('false')
+    expect(localStorage.getItem(DYNAMIC_COVER_KEY)).toBe('false')
+
+    expect(density.density.value).toBe('cozy')
+    expect(document.documentElement.dataset.density).toBe('cozy')
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe('cozy')
+
+    expect(tint.tintIntensity.value).toBe(1)
+    expect(document.documentElement.style.getPropertyValue('--tint-k')).toBe('1')
+    expect(localStorage.getItem(TINT_STORAGE_KEY)).toBe('1')
+
+    expect(wrapper.find('[data-testid="settings-save-status"]').text()).toBe('Defaults restored')
+    wrapper.unmount()
+  })
+
+  it('still applies appearance defaults from backend if saveSettings fails during reset', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const theme = useTheme()
+    const density = useDensity()
+    const tint = useTint()
+
+    theme.setTheme('tinta')
+    theme.setDynamicCover(true)
+    density.setDensity('compact')
+    tint.setTintIntensity(0.2)
+    failSaveBatch = true
+
+    const wrapper = await reset()
+
+    expect(theme.current.value).toBe('syncify')
+    expect(document.documentElement.dataset.theme).toBe('syncify')
+    expect(localStorage.getItem(STORAGE_KEY)).toBe('syncify')
+
+    expect(theme.dynamicCoverEnabled.value).toBe(false)
+    expect(document.documentElement.dataset.dynamicCover).toBe('false')
+    expect(localStorage.getItem(DYNAMIC_COVER_KEY)).toBe('false')
+
+    expect(density.density.value).toBe('cozy')
+    expect(document.documentElement.dataset.density).toBe('cozy')
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe('cozy')
+
+    expect(tint.tintIntensity.value).toBe(1)
+    expect(document.documentElement.style.getPropertyValue('--tint-k')).toBe('1')
+    expect(localStorage.getItem(TINT_STORAGE_KEY)).toBe('1')
+
+    errorSpy.mockRestore()
+    wrapper.unmount()
   })
 })

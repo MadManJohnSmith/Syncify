@@ -6,6 +6,7 @@ import { useMetadataSettings } from '@/composables/useMetadataSettings'
 import { useSyncSettings } from '@/composables/useSyncSettings'
 import { useTheme } from '@/composables/useTheme'
 import { useDensity } from '@/composables/useDensity'
+import { useTint } from '@/composables/useTint'
 import { useToast } from '@/composables/useToast'
 
 /** Vuelve a aplicar lo guardado de la bandeja: avisos, autoarranque, cerrar a bandeja. */
@@ -29,13 +30,16 @@ export async function reapplyTraySettings(): Promise<void> {
 export async function reloadSettingsAfterRestore(): Promise<void> {
   // Estos cargadores no lanzan: dejan el fallo en `error` o devuelven false.
   const stores = [useDownloadSettings(), useMetadataSettings(), useSyncSettings()]
-  const [appearance, density] = await Promise.all([
+  const [appearance, density, tint] = await Promise.all([
     useTheme().syncFromBackend(),
     useDensity().syncFromBackend(),
+    useTint().syncFromBackend(),
     reapplyTraySettings(),
     ...stores.map(store => store.loadSettings()),
   ])
   const failure = stores.map(store => store.error.value).find(Boolean)
   if (failure) throw new Error(failure)
-  if (appearance === false || density === false) throw new Error('Appearance settings could not be read')
+  if (appearance === false || density === false || tint === false) {
+    throw new Error('Appearance settings could not be read')
+  }
 }

@@ -85,44 +85,45 @@ if (typeof document !== "undefined" && document.documentElement) {
   document.documentElement.dataset.dynamicCover = String(dynamicCoverEnabled.value);
 }
 
+export const DEFAULT_THEME: ThemeId = "syncify";
+export const DEFAULT_DYNAMIC_COVER = false;
+
 /** Resolves to false when the saved values could not be read. */
 async function syncFromBackend(): Promise<boolean> {
   try {
     const res = await invokeCommand<Record<string, string>>("get_kv_settings", {
       keys: [STORAGE_KEY, DYNAMIC_COVER_KEY],
     });
-    if (res && typeof res === "object") {
-      const backendTheme = res[STORAGE_KEY];
-      if (backendTheme && VALID.includes(backendTheme as ThemeId)) {
-        if (backendTheme !== current.value) {
-          current.value = backendTheme as ThemeId;
-          if (typeof document !== "undefined" && document.documentElement) {
-            document.documentElement.dataset.theme = backendTheme;
-          }
-          try {
-            if (typeof localStorage !== "undefined") {
-              localStorage.setItem(STORAGE_KEY, backendTheme);
-            }
-          } catch {
-            // Ignore storage quota or private-mode errors
-          }
-        }
+    const map = res && typeof res === "object" ? res : {};
+    const backendTheme = map[STORAGE_KEY];
+    const nextTheme: ThemeId =
+      backendTheme && VALID.includes(backendTheme as ThemeId)
+        ? (backendTheme as ThemeId)
+        : DEFAULT_THEME;
+    current.value = nextTheme;
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.dataset.theme = nextTheme;
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(STORAGE_KEY, nextTheme);
       }
-      const backendDyn = res[DYNAMIC_COVER_KEY];
-      if (backendDyn !== undefined) {
-        const isDyn = backendDyn === "true";
-        dynamicCoverEnabled.value = isDyn;
-        if (typeof document !== "undefined" && document.documentElement) {
-          document.documentElement.dataset.dynamicCover = String(isDyn);
-        }
-        try {
-          if (typeof localStorage !== "undefined") {
-            localStorage.setItem(DYNAMIC_COVER_KEY, String(isDyn));
-          }
-        } catch {
-          // Ignore storage quota or private-mode errors
-        }
+    } catch {
+      // Ignore storage quota or private-mode errors
+    }
+
+    const backendDyn = map[DYNAMIC_COVER_KEY];
+    const nextDyn = backendDyn === "true" ? true : DEFAULT_DYNAMIC_COVER;
+    dynamicCoverEnabled.value = nextDyn;
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.dataset.dynamicCover = String(nextDyn);
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(DYNAMIC_COVER_KEY, String(nextDyn));
       }
+    } catch {
+      // Ignore storage quota or private-mode errors
     }
   } catch (err) {
     console.debug("[useTheme] Could not sync settings from the backend:", err);
