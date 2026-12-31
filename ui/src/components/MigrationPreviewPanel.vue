@@ -199,6 +199,7 @@ import {
   previewMigrationPage
 } from '@/api/migration'
 import { formatAccountLabel } from '@/composables/useAccountsStatus'
+import { formatActionError } from '@/composables/useActionError'
 import { getServiceMetadata } from '@/utils/serviceMetadata'
 import type {
   Account,
@@ -304,12 +305,6 @@ const canNextPage = computed(() => {
   return Boolean(activePage.value?.next_cursor)
 })
 
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message) return error.message
-  if (typeof error === 'string' && error) return error
-  return fallback
-}
-
 async function checkPreflight(token: number): Promise<void> {
   checkingPreflight.value = true
   try {
@@ -327,7 +322,7 @@ async function checkPreflight(token: number): Promise<void> {
   } catch (error) {
     if (token !== session || cancelled.value) return
     preflight.value = null
-    preflightError.value = errorMessage(error, 'The migration preflight could not run.')
+    preflightError.value = formatActionError(error, 'The migration preflight could not run.')
     emit('preflight', null, preflightError.value)
   } finally {
     if (token === session) checkingPreflight.value = false
@@ -358,7 +353,7 @@ async function loadPage(token: number, id: string, cursor: string | null): Promi
     pageIndex.value = pages.value.length - 1
   } catch (error) {
     if (token !== session || cancelled.value) return
-    previewError.value = errorMessage(error, 'The preview page could not load.')
+    previewError.value = formatActionError(error, 'The preview page could not load.')
   } finally {
     if (token === session) loadingPage.value = false
   }
