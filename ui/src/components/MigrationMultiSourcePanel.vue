@@ -16,12 +16,19 @@ import { formatActionError } from '@/composables/useActionError'
  * da por cuenta) y cada servicio cuenta una sola vez.
  */
 import { computed, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import MigrationPreviewIndicator from '@/components/MigrationPreviewIndicator.vue'
 import MigrationReviewPanel from '@/components/MigrationReviewPanel.vue'
 import { preflightMigration, migrationPreflightReason } from '@/api/migration'
 import { formatAccountLabel } from '@/composables/useAccountsStatus'
+import { formatServiceName } from '@/utils/serviceMetadata'
+import {
+  MIGRATION_COLLECTION_BY_CONTENT,
+  supportedCollectionsForDestination,
+  type MigrationContentId,
+} from '@/utils/migrationCapabilities'
 import type { useMigration } from '@/composables/useMigration'
 import type { Account, MigrationPreflightReport, MigrationOptions, ServiceStatus } from '@/api/types'
 
@@ -51,53 +58,84 @@ const emit = defineEmits<{
   (e: 'view-details', payload: MultiSourceDetailsPayload): void
 }>()
 
-type ContentId = 'favorites' | 'playlists' | 'albums' | 'artists'
+type ContentId = MigrationContentId
 const CONTENT: { id: ContentId; label: string; collection: string }[] = [
-  { id: 'favorites', label: 'Favorites', collection: 'tracks' },
-  { id: 'playlists', label: 'Playlists', collection: 'playlists' },
-  { id: 'albums', label: 'Albums', collection: 'albums' },
-  { id: 'artists', label: 'Artists', collection: 'artists' },
+  { id: 'favorites', label: 'Favorites', collection: MIGRATION_COLLECTION_BY_CONTENT.favorites },
+  { id: 'playlists', label: 'Playlists', collection: MIGRATION_COLLECTION_BY_CONTENT.playlists },
+  { id: 'albums', label: 'Albums', collection: MIGRATION_COLLECTION_BY_CONTENT.albums },
+  { id: 'artists', label: 'Artists', collection: MIGRATION_COLLECTION_BY_CONTENT.artists },
 ]
+
+const router = useRouter()
+function goToAccounts(): void {
+  if (router) {
+    void router.push('/accounts')
+  }
+}
 
 const sourceKey = (a: Account): string => `${a.service_name.toLowerCase()}:${a.id}`
 const usable = (a: Account): boolean => !a.credentials_invalid
 
-const sourceAccounts = computed(() => props.accounts.filter(usable))
+const usableAccounts = computed(() => props.accounts.filter(usable))
+const allAccountsInvalid = computed(() => props.accounts.length > 0 && usableAccounts.value.length === 0)
 const serviceGroups = computed(() => {
   const groups = new Map<string, Account[]>()
-  for (const account of sourceAccounts.value) {
+  for (const account of props.accounts) {
     const id = account.service_name.toLowerCase()
     groups.set(id, [...(groups.get(id) ?? []), account])
   }
-  return [...groups].map(([id, accounts]) => ({ id, accounts }))
+  return [...groups].map(([id, accounts]) => {
+    const validCount = accounts.filter(usable).length
+    const invalidCount = accounts.length - validCount
+    return { id, accounts, validCount, invalidCount }
+  })
 })
 
 const selected = ref<string[]>([])
 const content = reactive<Record<string, ContentId[]>>({})
 const destinationId = ref<number | null>(null)
 const destination = computed(() => props.accounts.find(a => a.id === destinationId.value && usable(a)) ?? null)
-const destinationChoices = computed(() =>
-  sourceAccounts.value.filter(a => props.supportedDestinations.map(d => d.toLowerCase()).includes(a.service_name.toLowerCase())),
+const destinationChoices = computed(() => {
+  const supported = props.supportedDestinations.map(d => d.toLowerCase())
+  return props.accounts.filter(a => supported.includes(a.service_name.toLowerCase()))
+})
+const usableDestinationChoices = computed(() => destinationChoices.value.filter(usable))
+
+const destinationCollections = computed<Set<string>>(() =>
+  supportedCollectionsForDestination(props.migration.capabilities.value, destination.value?.service_name),
 )
+
+function isContentSupported(id: ContentId): boolean {
+  if (!destination.value) return true
+  return destinationCollections.value.has(MIGRATION_COLLECTION_BY_CONTENT[id])
+}
+
+const unsupportedContentLabels = computed<string[]>(() => {
+  if (!destination.value) return []
+  return CONTENT.filter(c => !destinationCollections.value.has(c.collection)).map(c => c.label)
+})
 
 function contentFor(key: string): ContentId[] {
   return (content[key] ??= ['favorites', 'playlists'])
 }
 function toggleContent(key: string, id: ContentId): void {
   const list = contentFor(key)
+  if (!list.includes(id) && !isContentSupported(id)) return
   content[key] = list.includes(id) ? list.filter(c => c !== id) : [...list, id]
 }
 function toggleSource(account: Account): void {
+  if (!usable(account) || isDestination(account)) return
   const key = sourceKey(account)
   selected.value = selected.value.includes(key) ? selected.value.filter(k => k !== key) : [...selected.value, key]
 }
 function selectAllConnected(): void {
-  selected.value = sourceAccounts.value.filter(a => !isDestination(a)).map(sourceKey)
+  selected.value = usableAccounts.value.filter(a => !isDestination(a)).map(sourceKey)
 }
 function clearSelection(): void {
   selected.value = []
 }
 function quickToggle(id: ContentId): void {
+  if (!isContentSupported(id)) return
   const keys = selected.value.length ? selected.value : []
   const everyHas = keys.length > 0 && keys.every(k => contentFor(k).includes(id))
   for (const key of keys) {
@@ -109,43 +147,117 @@ function isDestination(account: Account): boolean {
   return destinationId.value === account.id
 }
 
-/** El destino declara qué colecciones acepta; el resto no se envía. */
-function destinationCollections(): Set<string> {
-  const cap = props.migration.capabilities.value.find(c => c.service.toLowerCase() === destination.value?.service_name.toLowerCase())
-  return new Set((cap?.collections ?? []).filter(cell => cell.supported).map(cell => cell.collection as string))
+interface UnsupportedSelection {
+  id: ContentId
+  label: string
+  collection: string
 }
 
 interface Pair {
   key: string
   account: Account
   collections: string[]
+  unsupportedContent: UnsupportedSelection[]
 }
 const pairs = computed<Pair[]>(() => {
   if (!destination.value) return []
-  const supported = destinationCollections()
+  const supported = destinationCollections.value
   return selected.value
-    .map(key => ({ key, account: sourceAccounts.value.find(a => sourceKey(a) === key) }))
+    .map(key => ({ key, account: usableAccounts.value.find(a => sourceKey(a) === key) }))
     .filter((p): p is { key: string; account: Account } => !!p.account && !isDestination(p.account))
     .map(p => {
-      const collections = CONTENT.filter(c => contentFor(p.key).includes(c.id) && supported.has(c.collection)).map(c => c.collection)
+      const checked = contentFor(p.key)
+      const unsupportedContent = CONTENT.filter(c => checked.includes(c.id) && !supported.has(c.collection))
+      const collections = CONTENT.filter(c => checked.includes(c.id) && supported.has(c.collection)).map(c => c.collection)
       // M-13: las playlists se rellenan con las pistas transferidas; como en el
       // asistente, pedir Playlists sin Favorites también lleva las pistas.
       if (collections.includes('playlists') && !collections.includes('tracks') && supported.has('tracks')) collections.unshift('tracks')
-      return { key: p.key, account: p.account, collections }
+      return { key: p.key, account: p.account, collections, unsupportedContent }
     })
 })
-const emptyPairs = computed(() => pairs.value.filter(p => p.collections.length === 0))
+const emptyPairs = computed(() => pairs.value.filter(p => p.collections.length === 0 && p.unsupportedContent.length === 0))
+
+interface CapabilityConflict {
+  key: string
+  account: Account
+  accountLabel: string
+  serviceLabel: string
+  collections: string[]
+  destinationName: string
+  message: string
+}
+
+const capabilityConflicts = computed<CapabilityConflict[]>(() => {
+  if (!destination.value) return []
+  const destinationName = formatServiceName(destination.value.service_name)
+  return pairs.value
+    .filter(p => p.unsupportedContent.length > 0)
+    .map(p => {
+      const serviceLabel = formatServiceName(p.account.service_name)
+      const accountLabel = formatAccountLabel(p.account)
+      const collections = p.unsupportedContent.map(c => c.label)
+      const message = `${serviceLabel} (${accountLabel}): ${collections.join(', ')} cannot be transferred to ${destinationName}`
+      return { key: p.key, account: p.account, accountLabel, serviceLabel, collections, destinationName, message }
+    })
+})
+
+const capabilityConflictByKey = computed<Record<string, CapabilityConflict>>(() => {
+  const map: Record<string, CapabilityConflict> = {}
+  for (const conflict of capabilityConflicts.value) {
+    map[conflict.key] = conflict
+  }
+  return map
+})
+
+const capabilityConflictText = computed<string>(() =>
+  capabilityConflicts.value.map(c => c.message).join('; '),
+)
 
 const manifest = computed(() => {
-  const services = new Set(pairs.value.map(p => p.account.service_name.toLowerCase()))
+  const supported = destinationCollections.value
+  const serviceFlags = new Map<string, { favorites: boolean; playlists: boolean }>()
+  let albumsChecked = false
+  let artistsChecked = false
+  let playlistsIncludesTracks = false
+
+  for (const pair of pairs.value) {
+    const svc = pair.account.service_name.toLowerCase()
+    const checked = contentFor(pair.key)
+    const hasFavorites = checked.includes('favorites') && supported.has('tracks')
+    const hasPlaylists = checked.includes('playlists') && supported.has('playlists')
+    const hasAlbums = checked.includes('albums') && supported.has('albums')
+    const hasArtists = checked.includes('artists') && supported.has('artists')
+
+    const existing = serviceFlags.get(svc) ?? { favorites: false, playlists: false }
+    existing.favorites = existing.favorites || hasFavorites
+    existing.playlists = existing.playlists || hasPlaylists
+    serviceFlags.set(svc, existing)
+
+    if (hasAlbums) albumsChecked = true
+    if (hasArtists) artistsChecked = true
+    if (hasPlaylists && !hasFavorites && supported.has('tracks')) playlistsIncludesTracks = true
+  }
+
   const totals = { tracks: 0, playlists: 0, favorites: 0 }
   for (const status of props.statuses) {
-    if (!services.has(status.name.toLowerCase())) continue
-    totals.tracks += status.library_count
-    totals.playlists += status.playlists_count
-    totals.favorites += status.favorites_count
+    const flags = serviceFlags.get(status.name.toLowerCase())
+    if (!flags) continue
+    if (flags.favorites) {
+      totals.tracks += status.library_count
+      totals.favorites += status.favorites_count
+    }
+    if (flags.playlists) {
+      totals.playlists += status.playlists_count
+    }
   }
-  return { ...totals, items: totals.tracks + totals.playlists + totals.favorites, services: services.size }
+  return {
+    ...totals,
+    items: totals.tracks + totals.playlists + totals.favorites,
+    services: serviceFlags.size,
+    albumsChecked,
+    artistsChecked,
+    playlistsIncludesTracks,
+  }
 })
 
 const OPTIONS: MigrationOptions = { ...props.migration.defaultOptions }
@@ -159,7 +271,9 @@ async function runPreflight(): Promise<void> {
   const seq = ++preflightSeq
   preflightError.value = null
   for (const key of Object.keys(preflight)) delete preflight[key]
-  const checkablePairs = destination.value ? pairs.value.filter(p => p.collections.length > 0) : []
+  const checkablePairs = destination.value && capabilityConflicts.value.length === 0
+    ? pairs.value.filter(p => p.collections.length > 0)
+    : []
   if (!destination.value || checkablePairs.length === 0) {
     preflightLoading.value = false
     return
@@ -195,7 +309,12 @@ const preflightBlock = computed<string | null>(() => {
   return null
 })
 const preflightPassed = computed(() =>
-  !preflightLoading.value && pairs.value.length > 0 && !preflightBlock.value && pairs.value.every(p => p.collections.length === 0 || preflight[p.key]?.ready === true),
+  !preflightLoading.value
+  && capabilityConflicts.value.length === 0
+  && emptyPairs.value.length === 0
+  && pairs.value.length > 0
+  && !preflightBlock.value
+  && pairs.value.every(p => p.collections.length === 0 || preflight[p.key]?.ready === true),
 )
 
 // Dry run por par + confirmación explícita + revisión inline por par.
@@ -270,7 +389,7 @@ async function runDryRun(): Promise<void> {
   try {
     for (const [index, pair] of pairs.value.entries()) {
       activeDryRun.value = {
-        label: `${pair.account.service_name} · ${formatAccountLabel(pair.account)}`,
+        label: `${formatServiceName(pair.account.service_name)} · ${formatAccountLabel(pair.account)}`,
         index: index + 1,
         total: pairs.value.length,
       }
@@ -377,7 +496,8 @@ function emitViewDetails(row: CompletedRunSummary, expandFailed: boolean): void 
 const blockReason = computed<string | null>(() => {
   if (!destination.value) return 'Choose a destination account.'
   if (pairs.value.length === 0) return 'Select at least one source account.'
-  if (emptyPairs.value.length > 0) return 'A selected source has no content the destination accepts.'
+  if (capabilityConflicts.value.length > 0) return capabilityConflictText.value
+  if (emptyPairs.value.length > 0) return 'A selected source has no content selected.'
   if (preflightLoading.value) return 'Checking preflight…'
   if (preflightBlock.value) return preflightBlock.value
   if (!preflightPassed.value) return 'Preflight has not passed yet.'
@@ -400,7 +520,7 @@ async function runLiveTransfer(): Promise<void> {
   const partial: string[] = []
   const reasons: string[] = []
   for (const pair of pairs.value) {
-    const sourceLabel = `${pair.account.service_name} · ${formatAccountLabel(pair.account)}`
+    const sourceLabel = `${formatServiceName(pair.account.service_name)} · ${formatAccountLabel(pair.account)}`
     if (cancelRequested.value) {
       runStates[pair.key] = 'cancelled'
       completedRuns.value.push({
@@ -494,10 +614,24 @@ async function runLiveTransfer(): Promise<void> {
 
 const routeLabel = computed(() => {
   if (!destination.value || pairs.value.length === 0) return 'No route yet'
-  const sources = [...new Set(pairs.value.map(p => p.account.service_name))].join(' + ')
-  return `${sources} → ${destination.value.service_name}`
+  const sources = [...new Set(pairs.value.map(p => formatServiceName(p.account.service_name)))].join(' + ')
+  return `${sources} → ${formatServiceName(destination.value.service_name)}`
 })
-const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id === id)?.accounts.length ?? 0
+
+function groupStatusSummary(group: { validCount: number; invalidCount: number }): string {
+  if (group.validCount === 0 && group.invalidCount > 0) {
+    return group.invalidCount === 1
+      ? '1 account needs reconnection'
+      : `${group.invalidCount} accounts need reconnection`
+  }
+  const connected = group.validCount === 1
+    ? '1 account connected'
+    : `${group.validCount} accounts connected`
+  if (group.invalidCount > 0) {
+    return `${connected} · ${group.invalidCount} need reconnection`
+  }
+  return connected
+}
 </script>
 
 <template>
@@ -514,17 +648,45 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
       <AppBadge tone="ok" data-testid="multi-selected-count">{{ pairs.length }} source account(s) · {{ manifest.services }} service(s)</AppBadge>
       <button type="button" class="btn btn--compact btn--secondary" data-testid="multi-select-all" @click="selectAllConnected">Select all connected</button>
       <button type="button" class="btn btn--compact btn--secondary" data-testid="multi-clear" @click="clearSelection">Clear selection</button>
-      <span class="ml-auto flex items-center gap-2 text-xs text-ink-2">
+      <span class="ml-auto flex flex-wrap items-center gap-2 text-xs text-ink-2">
         Quick toggle:
         <button
           v-for="c in CONTENT"
           :key="c.id"
           type="button"
           class="btn btn--compact btn--secondary"
+          :disabled="!!destination && !isContentSupported(c.id)"
+          :title="destination && !isContentSupported(c.id) ? `Not supported by ${formatServiceName(destination.service_name)}` : undefined"
           :data-testid="`multi-quick-${c.id}`"
           @click="quickToggle(c.id)"
         >{{ c.label }}</button>
       </span>
+    </div>
+
+    <div
+      v-if="allAccountsInvalid"
+      class="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm text-warn"
+      role="status"
+      data-testid="multi-reauth-required"
+    >
+      <span>All connected accounts need reauthentication before you can start a migration.</span>
+      <a
+        href="/accounts"
+        class="inline-flex min-h-8 items-center text-xs font-semibold text-accent-ink hover:underline"
+        data-testid="multi-reauth-link"
+        @click.prevent="goToAccounts"
+      >
+        Reconnect in Accounts
+      </a>
+    </div>
+
+    <div
+      v-if="capabilityConflicts.length > 0"
+      class="mb-4 rounded-xl border border-warn/40 bg-warn/10 px-4 py-3 text-sm font-medium text-warn"
+      role="alert"
+      data-testid="multi-capability-conflict"
+    >
+      {{ capabilityConflictText }} — deselect the unsupported collection or pick another destination.
     </div>
 
     <div class="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
@@ -542,8 +704,13 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
             <header class="mb-3 flex items-center gap-3">
               <ServiceLogo :service="group.id" size="lg" />
               <div>
-                <h3 class="font-semibold capitalize text-ink">{{ group.id.replace('_', ' ') }}</h3>
-                <p class="text-xs text-ink-2">{{ sourceCount(group.id) }} account(s) connected</p>
+                <h3 class="font-semibold text-ink">{{ formatServiceName(group.id) }}</h3>
+                <p
+                  class="text-xs"
+                  :class="group.validCount === 0 && group.invalidCount > 0 ? 'text-warn' : 'text-ink-2'"
+                >
+                  {{ groupStatusSummary(group) }}
+                </p>
               </div>
             </header>
             <div class="space-y-2">
@@ -551,30 +718,78 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
                 v-for="account in group.accounts"
                 :key="account.id"
                 class="rounded-lg border p-2"
-                :class="selected.includes(sourceKey(account)) ? 'border-accent/50 bg-accent-soft' : 'border-line bg-lowest'"
+                :class="[
+                  selected.includes(sourceKey(account)) ? 'border-accent/50 bg-accent-soft' : 'border-line bg-lowest',
+                  !usable(account) ? 'opacity-80' : '',
+                ]"
+                :data-testid="`multi-account-row-${account.id}`"
               >
-                <label class="flex items-center gap-2 text-sm text-ink">
-                  <input
-                    type="checkbox"
-                    :checked="selected.includes(sourceKey(account))"
-                    :disabled="isDestination(account)"
-                    :data-testid="`multi-source-${account.id}`"
-                    @change="toggleSource(account)"
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <label
+                    class="flex min-w-0 items-center gap-2 text-sm"
+                    :class="!usable(account) || isDestination(account) ? 'cursor-not-allowed text-ink-2' : 'cursor-pointer text-ink'"
                   >
-                  <span class="truncate">{{ formatAccountLabel(account) }}</span>
+                    <input
+                      type="checkbox"
+                      :checked="selected.includes(sourceKey(account))"
+                      :disabled="isDestination(account) || !usable(account)"
+                      :data-testid="`multi-source-${account.id}`"
+                      @change="toggleSource(account)"
+                    >
+                    <span class="truncate">{{ formatAccountLabel(account) }}</span>
+                  </label>
                   <span v-if="isDestination(account)" class="ml-auto text-xs text-ink-2">Destination</span>
-                </label>
-                <div v-if="selected.includes(sourceKey(account))" class="mt-2 flex flex-wrap gap-2">
-                  <label v-for="c in CONTENT" :key="c.id" class="flex items-center gap-1 text-xs text-ink-2">
+                  <div v-else-if="!usable(account)" class="ml-auto flex items-center gap-2">
+                    <AppBadge tone="warn" :data-testid="`multi-reconnect-badge-${account.id}`">Reconnect required</AppBadge>
+                    <a
+                      href="/accounts"
+                      class="inline-flex min-h-8 items-center text-xs font-medium text-accent-ink hover:underline"
+                      :data-testid="`multi-reconnect-${account.id}`"
+                      @click.prevent="goToAccounts"
+                    >
+                      Reconnect
+                    </a>
+                  </div>
+                </div>
+                <div v-if="selected.includes(sourceKey(account)) && usable(account)" class="mt-2 grid grid-cols-2 gap-2">
+                  <label
+                    v-for="c in CONTENT"
+                    :key="c.id"
+                    class="flex items-center gap-1 text-xs"
+                    :class="[
+                      !isContentSupported(c.id) && !contentFor(sourceKey(account)).includes(c.id)
+                        ? 'cursor-not-allowed text-ink-3 opacity-60'
+                        : !isContentSupported(c.id)
+                          ? 'cursor-pointer text-warn'
+                          : 'cursor-pointer text-ink-2',
+                    ]"
+                    :title="destination && !isContentSupported(c.id) ? `Not supported by ${formatServiceName(destination.service_name)}` : undefined"
+                  >
                     <input
                       type="checkbox"
                       :checked="contentFor(sourceKey(account)).includes(c.id)"
+                      :disabled="!isContentSupported(c.id) && !contentFor(sourceKey(account)).includes(c.id)"
                       :data-testid="`multi-content-${account.id}-${c.id}`"
                       @change="toggleContent(sourceKey(account), c.id)"
                     >
-                    {{ c.label }}
+                    <span>
+                      {{ c.label }}
+                      <span
+                        v-if="destination && !isContentSupported(c.id)"
+                        class="text-label-sm"
+                        :data-testid="`multi-unsupported-${account.id}-${c.id}`"
+                      >(Not supported)</span>
+                    </span>
                   </label>
                 </div>
+                <p
+                  v-if="capabilityConflictByKey[sourceKey(account)]"
+                  class="mt-2 text-xs font-medium text-warn"
+                  role="alert"
+                  :data-testid="`multi-conflict-${account.id}`"
+                >
+                  {{ capabilityConflictByKey[sourceKey(account)].message }}
+                </p>
                 <p v-if="runStates[sourceKey(account)]" class="mt-1 text-xs text-ink-2" :data-testid="`multi-run-${account.id}`">
                   {{ RUN_LABEL[runStates[sourceKey(account)]] }}
                 </p>
@@ -610,8 +825,8 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
         <div v-if="activeReviewPair && destination" data-testid="multi-review-slot">
           <div class="mb-2 flex items-center justify-between gap-2 text-xs text-ink-2">
             <span>
-              Reviewing <strong class="text-ink">{{ activeReviewPair.account.service_name }} · {{ formatAccountLabel(activeReviewPair.account) }}</strong>
-              → <strong class="text-ink">{{ destination.service_name }} · {{ formatAccountLabel(destination) }}</strong>
+              Reviewing <strong class="text-ink">{{ formatServiceName(activeReviewPair.account.service_name) }} · {{ formatAccountLabel(activeReviewPair.account) }}</strong>
+              → <strong class="text-ink">{{ formatServiceName(destination.service_name) }} · {{ formatAccountLabel(destination) }}</strong>
             </span>
             <button
               type="button"
@@ -643,7 +858,25 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
             <div class="rounded-lg border border-line p-2"><p class="text-xs text-ink-2">Playlists</p><p class="font-semibold text-ink" data-testid="multi-manifest-playlists">{{ manifest.playlists }}</p></div>
             <div class="rounded-lg border border-line p-2"><p class="text-xs text-ink-2">Favorites</p><p class="font-semibold text-ink" data-testid="multi-manifest-favorites">{{ manifest.favorites }}</p></div>
           </div>
-          <p class="mt-2 text-xs text-ink-2">Service totals, one count per service. Tracks already in the destination are skipped by the engine as each source migrates.</p>
+          <div v-if="manifest.albumsChecked || manifest.artistsChecked" class="mt-2 divide-y divide-line rounded-lg border border-line bg-lowest px-3">
+            <div v-if="manifest.albumsChecked" class="flex items-center justify-between py-2 text-xs" data-testid="multi-manifest-albums">
+              <span class="text-ink">Albums</span>
+              <span class="font-medium text-ink-2">Count on dry run</span>
+            </div>
+            <div v-if="manifest.artistsChecked" class="flex items-center justify-between py-2 text-xs" data-testid="multi-manifest-artists">
+              <span class="text-ink">Artists</span>
+              <span class="font-medium text-ink-2">Count on dry run</span>
+            </div>
+          </div>
+          <p v-if="manifest.playlistsIncludesTracks" class="mt-2 text-xs text-ink-2" data-testid="multi-manifest-m13-note">
+            Playlists without Favorites also include playlist tracks so destination playlists can be populated.
+          </p>
+          <p class="mt-2 text-xs text-ink-2">
+            <template v-if="destination && unsupportedContentLabels.length > 0">
+              Excluded: {{ unsupportedContentLabels.join(', ') }} (not supported by {{ formatServiceName(destination.service_name) }}).
+            </template>
+            Totals update from checked collections (one count per service). Tracks already in the destination are skipped by the engine as each source migrates.
+          </p>
         </section>
 
         <section class="rounded-xl border border-line bg-surface p-4" aria-label="Destination target">
@@ -654,21 +887,49 @@ const sourceCount = (id: string): number => serviceGroups.value.find(g => g.id =
             <span v-else-if="preflightBlock" class="text-xs text-error" data-testid="multi-preflight-block">{{ preflightBlock }}</span>
           </div>
           <p v-if="destinationChoices.length === 0" class="text-sm text-ink-2">No connected account can receive a migration.</p>
-          <label
+          <p
+            v-else-if="usableDestinationChoices.length === 0"
+            class="mb-2 text-xs text-warn"
+            data-testid="multi-dest-reauth-needed"
+          >
+            All destination accounts need reauthentication in Accounts before receiving a migration.
+          </p>
+          <div
             v-for="account in destinationChoices"
             :key="account.id"
-            class="mb-2 flex items-center gap-2 rounded-lg border p-2 text-sm text-ink"
-            :class="destinationId === account.id ? 'border-accent/60 bg-accent-soft' : 'border-line'"
+            class="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-sm"
+            :class="[
+              destinationId === account.id ? 'border-accent/60 bg-accent-soft text-ink' : 'border-line text-ink',
+              !usable(account) ? 'opacity-60' : '',
+            ]"
+            :data-testid="`multi-dest-row-${account.id}`"
           >
-            <input
-              v-model="destinationId"
-              type="radio"
-              name="multi-destination"
-              :value="account.id"
-              :data-testid="`multi-destination-${account.id}`"
+            <label
+              class="flex min-w-0 items-center gap-2"
+              :class="!usable(account) ? 'cursor-not-allowed text-ink-2' : 'cursor-pointer'"
             >
-            <span class="truncate">{{ account.service_name }} · {{ formatAccountLabel(account) }}</span>
-          </label>
+              <input
+                v-model="destinationId"
+                type="radio"
+                name="multi-destination"
+                :value="account.id"
+                :disabled="!usable(account)"
+                :data-testid="`multi-destination-${account.id}`"
+              >
+              <span class="truncate">{{ formatServiceName(account.service_name) }} · {{ formatAccountLabel(account) }}</span>
+            </label>
+            <div v-if="!usable(account)" class="ml-auto flex items-center gap-2">
+              <AppBadge tone="warn" :data-testid="`multi-dest-reconnect-badge-${account.id}`">Reconnect required</AppBadge>
+              <a
+                href="/accounts"
+                class="inline-flex min-h-8 items-center text-xs font-medium text-accent-ink hover:underline"
+                :data-testid="`multi-dest-reconnect-${account.id}`"
+                @click.prevent="goToAccounts"
+              >
+                Reconnect
+              </a>
+            </div>
+          </div>
         </section>
       </aside>
     </div>
