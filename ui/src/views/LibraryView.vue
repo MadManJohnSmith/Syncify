@@ -1614,6 +1614,10 @@ import AppBadge from '@/components/ui/AppBadge.vue'
 import ExplicitBadge from '@/components/ui/ExplicitBadge.vue'
 import SelectionBar from '@/components/ui/SelectionBar.vue'
 import { isSelectAllShortcut } from '@/utils/selectAllShortcut'
+import {
+  isInteractiveTarget,
+  singleKeyShortcutsEnabled,
+} from '@/composables/useKeyboardShortcuts'
 import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
@@ -4356,13 +4360,17 @@ function handleKeydown(event: KeyboardEvent) {
   }
   if (target?.closest?.('[role="dialog"], [role="menu"]')) return
 
+  const allowSingleKeyShortcut = singleKeyShortcutsEnabled.value && !isInteractiveTarget(event.target)
+
   if (event.key === 'd' || event.key === 'D') {
+    if (!allowSingleKeyShortcut) return
     if (selectedCount.value > 0) {
       void openBulkDownload()
     } else if (contextMenu.value.track) {
       handleDownload(contextMenu.value.track)
     }
   } else if (event.key === 'q' || event.key === 'Q') {
+    if (!allowSingleKeyShortcut) return
     // FE-9: "Add to Downloads" — same enqueue path as D (download queue).
     if (selectedCount.value > 0) {
       void openBulkDownload()
@@ -4370,10 +4378,12 @@ function handleKeydown(event: KeyboardEvent) {
       void handleAddToQueue(contextMenu.value.track)
     }
   } else if (event.key === 'n' || event.key === 'N') {
+    if (!allowSingleKeyShortcut) return
     // FE-9: "Play Next" on the context track or the first selected track.
     const nextTarget = contextMenu.value.track ?? tracks.value.find(t => isTrackSelected(t.id))
     if (nextTarget) void handlePlayNext(nextTarget)
   } else if (event.key === 'f' || event.key === 'F') {
+    if (!allowSingleKeyShortcut) return
     if (contextMenu.value.track) {
       handleToggleFavorite(contextMenu.value.track)
     } else {
@@ -4403,6 +4413,7 @@ function handleKeydown(event: KeyboardEvent) {
     showShortcutsModal.value = false
     showDownloadFavoritesModal.value = false
   } else if (event.key === 'v' || event.key === 'V') {
+    if (!allowSingleKeyShortcut) return
     viewMode.value = viewMode.value === 'list' ? 'grid' : 'list'
   }
 }

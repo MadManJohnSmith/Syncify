@@ -20,6 +20,13 @@
          :checked="generalSettings.settings.close_to_tray"
          @click="generalSettings.toggleStartupPreference('close_to_tray')"
        />
+       <BaseToggle
+         title="Enable single-key shortcuts"
+         subtitle="Allow unmodified single-character shortcuts (M, S, R, ?, D, Q, N, F, V). Modifier shortcuts (Ctrl+…) always stay active."
+         :checked="singleKeyShortcutsEnabled"
+         test-id="single-key-shortcuts-toggle"
+         @click="toggleSingleKeyShortcuts()"
+       />
     </section>
 
     <section class="space-y-4" data-testid="notification-preferences">
@@ -66,6 +73,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useGeneralSettings } from '@/composables/useGeneralSettings'
 import { useDownloadSettings } from '@/composables/useDownloadSettings'
+import {
+  singleKeyShortcutsEnabled,
+  toggleSingleKeyShortcuts,
+} from '@/composables/useKeyboardShortcuts'
 import { useToast } from '@/composables/useToast'
 import { reportActionError } from '@/composables/useActionError'
 import { trackSave } from '@/api/saveStatus'

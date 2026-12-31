@@ -13,7 +13,10 @@ import {
     registerPlaybackShortcuts,
     formatKeys,
     openShortcutsHelp,
-    closeShortcutsHelp
+    closeShortcutsHelp,
+    resetSingleKeyShortcutsForTests,
+    singleKeyShortcutsEnabled,
+    showShortcutsHelp,
 } from '@/composables/useKeyboardShortcuts'
 
 // Listed here but handled by their owner, outside the registry: Ctrl+K and
@@ -55,6 +58,7 @@ describe('KeyboardShortcuts — la hoja solo anuncia atajos que existen', () => 
 
     afterEach(() => {
         closeShortcutsHelp()
+        resetSingleKeyShortcutsForTests()
         document.body.innerHTML = ''
         vi.clearAllMocks()
     })
@@ -90,6 +94,67 @@ describe('KeyboardShortcuts — la hoja solo anuncia atajos que existen', () => 
         }
 
         stopPlayback()
+        wrapper.unmount()
+    })
+
+    it('toggles single-key shortcuts from the modal, dims single-key rows, and keeps Ctrl+/ working', async () => {
+        const wrapper = mount(KeyboardShortcuts, {
+            attachTo: document.body,
+            global: { plugins: [router] }
+        })
+        await flushPromises()
+
+        openShortcutsHelp()
+        await flushPromises()
+
+        const toggle = document.querySelector('[data-testid="modal-single-key-shortcuts-toggle"]') as HTMLButtonElement | null
+        expect(toggle).not.toBeNull()
+        expect(toggle?.getAttribute('role')).toBe('switch')
+        expect(toggle?.getAttribute('aria-checked')).toBe('true')
+        expect(document.querySelectorAll('[data-shortcut-disabled="true"]').length).toBe(0)
+
+        toggle!.click()
+        await flushPromises()
+
+        expect(singleKeyShortcutsEnabled.value).toBe(false)
+        expect(toggle?.getAttribute('aria-checked')).toBe('false')
+        expect(document.querySelector('[data-testid="single-key-disabled-notice"]')).not.toBeNull()
+
+        const disabledCombos = Array.from(document.querySelectorAll('[data-shortcut-disabled="true"]')).map(row =>
+            Array.from(row.querySelectorAll('kbd')).map(k => k.textContent?.trim() || '').join('+')
+        )
+        expect(disabledCombos).toEqual(expect.arrayContaining(['?', 'D', 'Q', 'N', 'F', 'V']))
+        expect(disabledCombos).not.toContain('Ctrl+/')
+        expect(disabledCombos).not.toContain('Space')
+        expect(disabledCombos).not.toContain('Escape')
+
+        // Closing the modal: '?' must not re-open it while disabled, but Ctrl+/ still does
+        closeShortcutsHelp()
+        await flushPromises()
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(showShortcutsHelp.value).toBe(false)
+
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', ctrlKey: true, bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(showShortcutsHelp.value).toBe(true)
+
+        wrapper.unmount()
+    })
+
+    it('does not open shortcuts help on ? when focus is on an interactive control', async () => {
+        const wrapper = mount(KeyboardShortcuts, {
+            attachTo: document.body,
+            global: { plugins: [router] }
+        })
+        await flushPromises()
+
+        const button = document.createElement('button')
+        document.body.appendChild(button)
+        button.dispatchEvent(new KeyboardEvent('keydown', { key: '?', shiftKey: true, bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(showShortcutsHelp.value).toBe(false)
+
         wrapper.unmount()
     })
 

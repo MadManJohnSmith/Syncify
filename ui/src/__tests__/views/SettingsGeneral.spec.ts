@@ -1,7 +1,13 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import SettingsGeneral from '../../views/settings/SettingsGeneral.vue'
 import { useToast } from '@/composables/useToast'
+import {
+  SINGLE_KEY_SHORTCUTS_STORAGE_KEY,
+  resetSingleKeyShortcutsForTests,
+  setSingleKeyShortcutsEnabled,
+  singleKeyShortcutsEnabled,
+} from '@/composables/useKeyboardShortcuts'
 import { mockInvoke, resetMocks } from '../setup'
 
 describe('SettingsGeneral.vue & PathSelector Integration', () => {
@@ -177,6 +183,44 @@ describe('SettingsGeneral.vue & PathSelector Integration', () => {
     expect(savedDownloadDir).toBe('C:\\Users\\User\\Music\\Syncify')
 
     errorSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  afterEach(() => {
+    resetSingleKeyShortcutsForTests()
+  })
+
+  it('exposes Enable single-key shortcuts toggle under Application Behavior and syncs state', async () => {
+    const saved: Array<{ key: string; value: string }> = []
+    mockInvoke((command, args) => {
+      if (command === 'save_setting') {
+        saved.push(args as { key: string; value: string })
+        return null
+      }
+      if (command === 'get_kv_settings') return {}
+      return null
+    })
+
+    const wrapper = mount(SettingsGeneral)
+    await flushPromises()
+
+    const toggle = wrapper.find('[data-testid="single-key-shortcuts-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('role')).toBe('switch')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(singleKeyShortcutsEnabled.value).toBe(false)
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    expect(saved).toContainEqual({ key: SINGLE_KEY_SHORTCUTS_STORAGE_KEY, value: 'false' })
+
+    // External toggle (e.g. from KeyboardShortcuts modal) stays in sync
+    setSingleKeyShortcutsEnabled(true)
+    await flushPromises()
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
     wrapper.unmount()
   })
 

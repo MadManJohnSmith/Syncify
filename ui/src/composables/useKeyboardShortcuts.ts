@@ -1,4 +1,94 @@
 import { ref, onMounted, onUnmounted, getCurrentInstance, type Ref } from 'vue'
+import { invokeCommand } from '@/api/tauri'
+import { saveSetting } from '@/api/settings'
+
+export const SINGLE_KEY_SHORTCUTS_STORAGE_KEY = 'syncify.single_key_shortcuts'
+
+function parseSingleKeyShortcutsValue(value: unknown): boolean | null {
+    if (value === 'true') return true
+    if (value === 'false') return false
+    return null
+}
+
+function readInitialSingleKeyShortcutsEnabled(): boolean {
+    try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function') {
+            const parsed = parseSingleKeyShortcutsValue(localStorage.getItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY))
+            if (parsed !== null) return parsed
+        }
+    } catch {
+        /* localStorage unavailable */
+    }
+    return true
+}
+
+export const singleKeyShortcutsEnabled: Ref<boolean> = ref(readInitialSingleKeyShortcutsEnabled())
+
+let singleKeyPreferenceGeneration = 0
+
+/** Resolves to false when the saved value could not be read. */
+export async function syncSingleKeyShortcutsFromBackend(): Promise<boolean> {
+    const generation = singleKeyPreferenceGeneration
+    try {
+        const res = await invokeCommand<Record<string, string>>('get_kv_settings', {
+            keys: [SINGLE_KEY_SHORTCUTS_STORAGE_KEY],
+        })
+        if (generation !== singleKeyPreferenceGeneration) return true
+        const backendValue = res && typeof res === 'object' ? res[SINGLE_KEY_SHORTCUTS_STORAGE_KEY] : undefined
+        const parsed = parseSingleKeyShortcutsValue(backendValue)
+        if (parsed !== null && parsed !== singleKeyShortcutsEnabled.value) {
+            singleKeyShortcutsEnabled.value = parsed
+            try {
+                if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+                    localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, String(parsed))
+                }
+            } catch {
+                /* localStorage unavailable */
+            }
+        }
+    } catch (err) {
+        console.debug('[useKeyboardShortcuts] Could not sync single-key shortcuts from backend:', err)
+        return false
+    }
+    return true
+}
+
+if (typeof window !== 'undefined') {
+    queueMicrotask(() => {
+        void syncSingleKeyShortcutsFromBackend()
+    })
+}
+
+export function setSingleKeyShortcutsEnabled(enabled: boolean): void {
+    singleKeyPreferenceGeneration++
+    singleKeyShortcutsEnabled.value = enabled
+    try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
+            localStorage.setItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, String(enabled))
+        }
+    } catch {
+        /* storage unavailable: preference still applies for this session */
+    }
+    void saveSetting(SINGLE_KEY_SHORTCUTS_STORAGE_KEY, String(enabled)).catch((err) => {
+        console.debug('[useKeyboardShortcuts] Error saving single-key shortcuts preference to backend:', err)
+    })
+}
+
+export function toggleSingleKeyShortcuts(): void {
+    setSingleKeyShortcutsEnabled(!singleKeyShortcutsEnabled.value)
+}
+
+export function resetSingleKeyShortcutsForTests(enabled = true): void {
+    singleKeyPreferenceGeneration++
+    singleKeyShortcutsEnabled.value = enabled
+    try {
+        if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
+            localStorage.removeItem(SINGLE_KEY_SHORTCUTS_STORAGE_KEY)
+        }
+    } catch {
+        /* localStorage unavailable */
+    }
+}
 
 export type ShortcutHandler = (event: KeyboardEvent) => void
 
@@ -39,6 +129,29 @@ export function parseKeys(keys: string): { ctrl: boolean; shift: boolean; alt: b
         meta: parts.includes('meta') || parts.includes('cmd') || parts.includes('command'),
         key: parts.filter(p => !['ctrl', 'control', 'shift', 'alt', 'meta', 'cmd', 'command'].includes(p))[0] || ''
     }
+}
+
+const ARROW_KEY_ALIASES = new Set(['↑', '↓', '←', '→'])
+
+/**
+ * WCAG 2.2 SC 2.1.4: true when the binding uses no Ctrl/Alt/Meta modifier and
+ * its base key is a single printable letter, number, punctuation, or symbol
+ * character (excluding non-character keys such as Space, Escape, Enter,
+ * Delete, Backspace, and arrow keys).
+ */
+export function isSingleCharacterShortcut(keys: string): boolean {
+    const trimmed = keys.trim()
+    if (!trimmed) return false
+    if (trimmed === '+') return true
+
+    const parsed = parseKeys(trimmed)
+    if (parsed.ctrl || parsed.alt || parsed.meta) return false
+
+    const key = parsed.key
+    if (key.length !== 1) return false
+    if (/\s/.test(key) || ARROW_KEY_ALIASES.has(key)) return false
+
+    return /^[\p{L}\p{N}\p{P}\p{S}]$/u.test(key)
 }
 
 // Check if event matches key combo
@@ -195,6 +308,7 @@ function dispatchBinding(
     const typing = isTypingTarget(event.target)
 
     for (const [keys, stack] of bindings) {
+        if (!singleKeyShortcutsEnabled.value && isSingleCharacterShortcut(keys)) continue
         if (!matchesKeys(event, keys)) continue
         const binding = [...stack].reverse().find(b => !b.when || b.when())
         if (!binding) continue
@@ -331,6 +445,10 @@ export function useKeyboardShortcuts() {
         openShortcutsHelp,
         closeShortcutsHelp,
         toggleShortcutsHelp,
+        singleKeyShortcutsEnabled,
+        setSingleKeyShortcutsEnabled,
+        toggleSingleKeyShortcuts,
+        isSingleCharacterShortcut,
         register,
         registerShortcut: registerShortcutFn,
         unregister,
@@ -401,9 +519,9 @@ const playbackShortcutDefs: readonly PlaybackShortcutDef[] = [
     { keys: 'Ctrl+ArrowRight', description: 'Next track', run: actions => actions.next() },
     { keys: 'Ctrl+ArrowUp', description: 'Volume up', run: actions => actions.changeVolume(PLAYBACK_VOLUME_STEP) },
     { keys: 'Ctrl+ArrowDown', description: 'Volume down', run: actions => actions.changeVolume(-PLAYBACK_VOLUME_STEP) },
-    { keys: 'M', description: 'Mute / unmute', run: actions => actions.toggleMute() },
-    { keys: 'S', description: 'Toggle shuffle', run: actions => actions.toggleShuffle() },
-    { keys: 'R', description: 'Cycle repeat mode', run: actions => actions.cycleRepeat() },
+    { keys: 'M', ignoreOnControls: true, description: 'Mute / unmute', run: actions => actions.toggleMute() },
+    { keys: 'S', ignoreOnControls: true, description: 'Toggle shuffle', run: actions => actions.toggleShuffle() },
+    { keys: 'R', ignoreOnControls: true, description: 'Cycle repeat mode', run: actions => actions.cycleRepeat() },
 ]
 
 /** Combination and description of every playback shortcut, for the help sheet. */

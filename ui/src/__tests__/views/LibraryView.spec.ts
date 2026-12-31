@@ -7,6 +7,10 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createRouter, createMemoryHistory } from 'vue-router';
 import LibraryView from '@/views/LibraryView.vue';
 import { usePlayer } from '@/composables/usePlayer';
+import {
+    resetSingleKeyShortcutsForTests,
+    setSingleKeyShortcutsEnabled,
+} from '@/composables/useKeyboardShortcuts';
 import { invalidateLibraryPages } from '@/composables/libraryCacheInvalidation';
 import { clampContextMenuPosition } from '@/composables/useContextMenuPosition';
 import { mockInvoke, resetMocks } from '../setup';
@@ -780,5 +784,83 @@ describe('clampContextMenuPosition', () => {
         expect(pos.y).toBe(8);
         expect(pos.openSubmenuLeft).toBe(false);
         expect(pos.openSubmenuUp).toBe(false);
+    });
+});
+
+describe('LibraryView — WCAG 2.2 SC 2.1.4 single-key shortcut guards', () => {
+    afterEach(() => {
+        resetSingleKeyShortcutsForTests();
+        resetMocks();
+    });
+
+    it('blocks D, Q, N, F, and V when single-key shortcuts are disabled or focus is on an interactive control, while keeping Escape active', async () => {
+        const track = createTestTrack({ id: 501, title: 'Guarded Track', artist_name: 'Artist' });
+        const invokeCalls: string[] = [];
+        mockInvoke((cmd) => {
+            invokeCalls.push(cmd);
+            if (cmd === 'query_library') {
+                return { tracks: [track], total: 1, offset: 0, limit: 50, has_more: false };
+            }
+            if (cmd === 'get_library_query_counts') {
+                return { total: 1, downloaded: 0, not_downloaded: 1, failed: 0, favorites: 0, duplicates: 0, quarantine: 0 };
+            }
+            return null;
+        });
+
+        const router = createRouter({
+            history: createMemoryHistory(),
+            routes: [{ path: '/library', component: LibraryView }],
+        });
+        await router.push('/library');
+        await router.isReady();
+
+        const wrapper = mount(LibraryView, {
+            attachTo: document.body,
+            global: { plugins: [router] },
+        });
+        await flushPromises();
+
+        // Select the track so D, Q, N, F would act on it if not guarded
+        const row = wrapper.find('.track-row');
+        expect(row.exists()).toBe(true);
+        await row.trigger('click');
+        await flushPromises();
+
+        invokeCalls.length = 0;
+
+        // 1. With toggle ON, focus on an interactive control blocks D, Q, N, F, V
+        const button = document.createElement('button');
+        document.body.appendChild(button);
+        for (const key of ['d', 'q', 'n', 'f', 'v']) {
+            button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        }
+        await flushPromises();
+
+        expect(invokeCalls.filter(c => /enqueue|favorite|queue_add/i.test(c))).toEqual([]);
+        expect(wrapper.find('.track-row').exists()).toBe(true);
+
+        // 2. With toggle OFF, non-interactive target still blocks D, Q, N, F, V
+        setSingleKeyShortcutsEnabled(false);
+        for (const key of ['d', 'q', 'n', 'f', 'v']) {
+            document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        }
+        await flushPromises();
+
+        expect(invokeCalls.filter(c => /enqueue|favorite|queue_add/i.test(c))).toEqual([]);
+        expect(wrapper.find('.track-row').exists()).toBe(true);
+
+        // Escape still clears selection when single-key shortcuts are disabled
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        await flushPromises();
+        expect(wrapper.findAll('input[type="checkbox"]:checked').length).toBe(0);
+
+        // 3. Re-enabling single-key shortcuts allows V on non-interactive target to toggle list -> grid
+        setSingleKeyShortcutsEnabled(true);
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true, cancelable: true }));
+        await flushPromises();
+        expect(wrapper.find('.track-row').exists()).toBe(false);
+
+        button.remove();
+        wrapper.unmount();
     });
 });
