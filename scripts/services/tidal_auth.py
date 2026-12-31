@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from services._legacy_cache import scrub_json_cache_keys, write_private_json
+
 
 class MissingTidalCredentialsError(RuntimeError):
     """Raised when a required Tidal OAuth credential is not configured."""
@@ -182,8 +184,7 @@ class TidalAuth:
                 
                 cache["tidal"] = tokens
                 
-                with open(self.credentials_file, 'w') as f:
-                    json.dump(cache, f, indent=2)
+                write_private_json(self.credentials_file, cache)
                 
                 self._log("Tokens saved successfully")
                 return True
@@ -197,15 +198,7 @@ class TidalAuth:
         self._stored_tokens = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-                
-                if "tidal" in cache:
-                    del cache["tidal"]
-                    
-                    with open(self.credentials_file, 'w') as f:
-                        json.dump(cache, f, indent=2)
-            
+                scrub_json_cache_keys(self.credentials_file, ("tidal",))
                 self._log("Tokens cleared")
                 return True
             except Exception as e:

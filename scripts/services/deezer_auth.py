@@ -5,7 +5,6 @@ Opens a browser for user to log in to Deezer, then extracts the ARL cookie.
 """
 
 import asyncio
-import json
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from services._browser_auth_session import (
     WEBDRIVER_INIT_SCRIPT,
     open_browser_auth_session,
 )
+from services._legacy_cache import scrub_json_cache_keys
 
 
 class DeezerAuth:
@@ -56,14 +56,7 @@ class DeezerAuth:
         self._arl = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-                
-                if "deezer" in cache:
-                    del cache["deezer"]
-                    with open(self.credentials_file, 'w') as f:
-                        json.dump(cache, f, indent=2)
-                
+                scrub_json_cache_keys(self.credentials_file, ("deezer",))
                 self._log("ARL cleared")
                 return True
             except Exception as e:
