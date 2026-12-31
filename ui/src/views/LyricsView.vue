@@ -1339,6 +1339,7 @@ import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
 import { useDensity } from '@/composables/useDensity'
 import { useFocusTrap } from '@/composables/useFocusTrap'
+import { isInteractiveTarget, isTypingTarget } from '@/composables/useKeyboardShortcuts'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -1427,7 +1428,7 @@ const showQualityReport = ref(false)
 const showProviderSettings = ref(false)
 const showSyncEditor = ref(false)
 const syncEditorRef = ref<HTMLElement | null>(null)
-useFocusTrap(syncEditorRef, showSyncEditor)
+useFocusTrap(syncEditorRef, showSyncEditor, { initialFocus: syncEditorRef })
 const showLyricsHistory = ref(false)
 const showFetchDropdown = ref(false)
 const showExportDropdown = ref(false)
@@ -3620,14 +3621,8 @@ function onSyncEditorKeydown(_e: KeyboardEvent) {
 }
 
 function onSyncEditorShortcuts(e: KeyboardEvent) {
-  const tag = (e.target as HTMLElement)?.tagName
-  const inTextField = tag === 'INPUT' || tag === 'TEXTAREA'
-
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') return // handled elsewhere
-  // Never hijack typing keys while the user edits a field
-  if (inTextField && e.key !== 'Escape') {
-    if (e.key === ' ' || e.key === 'Enter' || e.key === 'Backspace' || e.key.startsWith('Arrow')) return
-  }
+  if (e.defaultPrevented || isTypingTarget(e.target) || isInteractiveTarget(e.target)) return
   switch (e.key) {
     case ' ':
       e.preventDefault()

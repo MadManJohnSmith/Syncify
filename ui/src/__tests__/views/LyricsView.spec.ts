@@ -1296,4 +1296,219 @@ describe('Lyrics Quality Report (Rust backend)', () => {
 
         wrapper.unmount();
     });
+
+    it('focuses the sync editor dialog container on open and preserves Space/Enter activation on interactive buttons', async () => {
+        const { nextTick } = await import('vue');
+        const { usePlayer } = await import('@/composables/usePlayer');
+        const player = usePlayer();
+
+        const threePlainLines: Lyrics = {
+            ...plainLyrics(42),
+            content: 'First line\nSecond line\nThird line',
+        };
+        const savedCalls: unknown[] = [];
+
+        mockInvoke((cmd, args) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 42, lyrics_type: 'unsynced', duration_ms: 180000 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics') return threePlainLines;
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            if (cmd === 'save_lyrics') { savedCalls.push(args); return threePlainLines; }
+            return null;
+        });
+
+        player.current.value = { id: 42, title: 'Test Track', artist: 'Test Artist' };
+        player.durationSec.value = 180;
+        player.positionSec.value = 12.5;
+        player.isPlaying.value = true;
+
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        await wrapper.find('button[title="Edit"]').trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        const syncBtn = wrapper.findAll('button').find(b => b.text().includes('Sync Timestamps'));
+        expect(syncBtn).toBeTruthy();
+        await syncBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        const dialog = document.body.querySelector<HTMLElement>('.sync-editor[role="dialog"]');
+        expect(dialog).not.toBeNull();
+        expect(document.activeElement).toBe(dialog);
+
+        const getTimeInput = (lineNum: number) =>
+            dialog!.querySelector<HTMLInputElement>(`input[aria-label="Timestamp for line ${lineNum}"]`)!;
+        const getRows = () =>
+            Array.from(dialog!.querySelectorAll<HTMLElement>('.timestamp-editor .space-y-2 > div'));
+        const getSelectedIdx = () =>
+            getRows().findIndex(row => row.classList.contains('bg-accent-soft'));
+
+        expect(getSelectedIdx()).toBe(0);
+        expect(getTimeInput(1).value).toBe('—');
+
+        const buttons = Array.from(dialog!.querySelectorAll<HTMLButtonElement>('button'));
+        const findBtn = (label: string) => buttons.find(b => b.textContent?.includes(label));
+
+        const cancelBtn = findBtn('Cancel');
+        const saveBtn = findBtn('Save & Close');
+        const addLineBtn = findBtn('Add Line');
+        const stretchedBtn = dialog!.querySelector<HTMLButtonElement>('button[aria-label="Select sync line 1"]');
+        const shiftAllBtn = findBtn('Shift all');
+        const snapToGridBtn = findBtn('Snap to grid');
+        const validateBtn = findBtn('Validate timing');
+        const clearAllBtn = findBtn('Clear timestamps');
+        const saveIconSpan = saveBtn?.querySelector<HTMLElement>('span');
+
+        const interactiveTargets: HTMLElement[] = [
+            cancelBtn!,
+            saveBtn!,
+            addLineBtn!,
+            stretchedBtn!,
+            shiftAllBtn!,
+            snapToGridBtn!,
+            validateBtn!,
+            clearAllBtn!,
+            saveIconSpan!,
+        ];
+        expect(interactiveTargets.every(Boolean)).toBe(true);
+
+        for (const target of interactiveTargets) {
+            if (target instanceof HTMLButtonElement) target.focus();
+            for (const key of [' ', 'Enter']) {
+                const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+                target.dispatchEvent(ev);
+                await nextTick();
+                expect(ev.defaultPrevented).toBe(false);
+                expect(getTimeInput(1).value).toBe('—');
+                expect(getSelectedIdx()).toBe(0);
+            }
+        }
+
+        // Ctrl+S still saves from a focused interactive button once a line is marked.
+        dialog!.focus();
+        dialog!.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+        await nextTick();
+        expect(getTimeInput(1).value).toBe('00:12.50');
+
+        cancelBtn!.focus();
+        const saveShortcut = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true, cancelable: true });
+        cancelBtn!.dispatchEvent(saveShortcut);
+        await flushPromises();
+        expect(saveShortcut.defaultPrevented).toBe(true);
+        expect(savedCalls).toHaveLength(1);
+
+        wrapper.unmount();
+    });
+
+    it('runs sync editor shortcuts on the dialog container and ignores them inside text and number inputs', async () => {
+        const { nextTick } = await import('vue');
+        const { usePlayer } = await import('@/composables/usePlayer');
+        const player = usePlayer();
+
+        const threePlainLines: Lyrics = {
+            ...plainLyrics(42),
+            content: 'First line\nSecond line\nThird line',
+        };
+
+        mockInvoke((cmd) => {
+            if (cmd === 'get_library') return { tracks: [createTestTrack({ id: 42, lyrics_type: 'unsynced', duration_ms: 180000 })], total: 1, offset: 0, limit: 500, has_more: false };
+            if (cmd === 'get_lyrics') return threePlainLines;
+            if (cmd === 'get_lyrics_stats') return { total_tracks: 1, with_lyrics: 1, synced_lyrics: 0, embedded_lyrics: 0 };
+            if (cmd === 'get_lyrics_providers') return PROVIDERS;
+            if (cmd === 'get_lyrics_config') return CONFIG;
+            return null;
+        });
+
+        player.current.value = { id: 42, title: 'Test Track', artist: 'Test Artist' };
+        player.durationSec.value = 180;
+        player.positionSec.value = 12.5;
+        player.isPlaying.value = true;
+
+        const wrapper = mount(LyricsView, { attachTo: document.body });
+        await flushPromises();
+        await wrapper.findAll('.lyrics-track-list .cursor-pointer')[0].trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        await wrapper.find('button[title="Edit"]').trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        const syncBtn = wrapper.findAll('button').find(b => b.text().includes('Sync Timestamps'));
+        await syncBtn!.trigger('click');
+        await flushPromises();
+        await nextTick();
+
+        const dialog = document.body.querySelector<HTMLElement>('.sync-editor[role="dialog"]')!;
+        const getTimeInput = (lineNum: number) =>
+            dialog.querySelector<HTMLInputElement>(`input[aria-label="Timestamp for line ${lineNum}"]`)!;
+        const getRows = () =>
+            Array.from(dialog.querySelectorAll<HTMLElement>('.timestamp-editor .space-y-2 > div'));
+        const getSelectedIdx = () =>
+            getRows().findIndex(row => row.classList.contains('bg-accent-soft'));
+
+        // Focus sits on syncEditorRef: Space marks line 1 and advances to line 2
+        dialog.focus();
+        const spaceEv = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+        dialog.dispatchEvent(spaceEv);
+        await nextTick();
+        expect(spaceEv.defaultPrevented).toBe(true);
+        expect(getTimeInput(1).value).toBe('00:12.50');
+        expect(getSelectedIdx()).toBe(1);
+
+        // Enter advances to line 3
+        const enterEv = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+        dialog.dispatchEvent(enterEv);
+        await nextTick();
+        expect(enterEv.defaultPrevented).toBe(true);
+        expect(getSelectedIdx()).toBe(2);
+
+        // ArrowUp moves back to line 2
+        const upEv = new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true });
+        dialog.dispatchEvent(upEv);
+        await nextTick();
+        expect(upEv.defaultPrevented).toBe(true);
+        expect(getSelectedIdx()).toBe(1);
+
+        // ArrowDown moves to line 3
+        const downEv = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+        dialog.dispatchEvent(downEv);
+        await nextTick();
+        expect(downEv.defaultPrevented).toBe(true);
+        expect(getSelectedIdx()).toBe(2);
+
+        // Backspace removes the last marked timestamp (line 1)
+        const backspaceEv = new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true });
+        dialog.dispatchEvent(backspaceEv);
+        await nextTick();
+        expect(backspaceEv.defaultPrevented).toBe(true);
+        expect(getTimeInput(1).value).toBe('—');
+
+        // Text and number inputs still ignore editor shortcuts
+        const lyricInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Lyric text for line 1"]')!;
+        const shiftInput = dialog.querySelector<HTMLInputElement>('input[aria-label="Shift timestamps in seconds"]')!;
+        expect(lyricInput).toBeTruthy();
+        expect(shiftInput).toBeTruthy();
+
+        for (const input of [lyricInput, shiftInput]) {
+            input.focus();
+            for (const key of [' ', 'Enter', 'Backspace', 'ArrowDown', 'ArrowUp']) {
+                const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+                input.dispatchEvent(ev);
+                await nextTick();
+                expect(ev.defaultPrevented).toBe(false);
+                expect(getTimeInput(1).value).toBe('—');
+                expect(getSelectedIdx()).toBe(2);
+            }
+        }
+
+        wrapper.unmount();
+    });
 });
