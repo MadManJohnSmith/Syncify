@@ -423,7 +423,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from
 import { useRouter } from 'vue-router'
 import { queryLibraryAlbums, queryLibraryArtists, searchTracks } from '@/api/library'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
+import { useDownloadEnqueue } from '@/composables/useDownloadEnqueue'
 import { catalogAlbumTracks, catalogArtistAlbums, catalogSearchProviders } from '@/api/catalogSearch'
 import {
   type CatalogDownloadTrack,
@@ -594,20 +595,10 @@ function close() {
   emit('close')
 }
 
+const { enqueueTrackDownload } = useDownloadEnqueue()
+
 async function downloadTrack(track: LibraryTrack) {
-  try {
-    const res = await enqueueDownloads({ target: 'tracks', trackIds: [track.id], allowFallback: true })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Not queued', `${track.title}: ${refusal}`)
-    else toast.success('Queued for download', track.title)
-  } catch (error: any) {
-    const errStr = String(error?.message || error || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`)
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`)
-    }
-  }
+  await enqueueTrackDownload({ trackId: track.id, title: track.title })
 }
 
 function switchTab(tab: SearchTab) {

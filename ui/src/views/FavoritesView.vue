@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatActionError } from '@/composables/useActionError'
+import { formatActionError, reportSourceAwareError } from '@/composables/useActionError'
 import { onViewTabsKeydown } from '@/utils/viewTabsKeyboard'
 import { parseSqliteUtc } from '@/utils/statusTelemetry'
 /**
@@ -522,12 +522,11 @@ async function playTrack(track: FavoriteTrackItem): Promise<void> {
       Math.max(0, visibleTracks.value.indexOf(track)),
     ))
   } catch (err) {
-    const msg = formatActionError(err)
-    if (msg.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'This track has no available streaming provider source.')
-    } else {
-      toast.error('Playback error', msg)
-    }
+    reportSourceAwareError({
+      error: err,
+      fallbackTitle: 'Playback error',
+      missingSourceMessage: 'This track has no available streaming provider source.',
+    })
   }
 }
 
@@ -676,12 +675,10 @@ async function playAlbum(album: FavoriteAlbumItem): Promise<void> {
     await player.replaceQueueAndPlay(tracks.map((t) => toPlayerTrack(t, album)))
     toast.success('Playing album', `${album.title} · ${tracks.length} tracks queued`)
   } catch (err) {
-    const msg = formatActionError(err)
-    if (msg.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'One or more tracks have no available streaming provider source.')
-    } else {
-      toast.error('Playback error', msg)
-    }
+    reportSourceAwareError({
+      error: err,
+      fallbackTitle: 'Playback error',
+    })
   }
 }
 

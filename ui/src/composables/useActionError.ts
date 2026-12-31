@@ -1,6 +1,27 @@
 import { useToast, type ToastAction } from './useToast'
 
 const DEFAULT_FALLBACK_MESSAGE = 'An unexpected error occurred.'
+export const SOURCE_IDENTITY_MISSING_CODE = 'SourceIdentityMissing'
+export const SOURCE_IDENTITY_MISSING_TITLE = 'Source identity missing'
+const DEFAULT_MISSING_SOURCE_MESSAGE =
+    'One or more tracks have no available streaming provider source.'
+
+export interface SourceErrorToastOptions {
+    /** Unknown error value caught from a rejected backend call or async action. */
+    error: unknown
+    /** Fallback toast title when the error is not SourceIdentityMissing. */
+    fallbackTitle: string
+    /** Custom description when SourceIdentityMissing is detected. */
+    missingSourceMessage?: string
+    /** Fallback message used when `error` cannot be normalized to readable text. */
+    fallbackMessage?: string
+}
+
+export interface SourceErrorToastResult {
+    id: string
+    message: string
+    isSourceIdentityMissing: boolean
+}
 
 export interface ActionErrorOptions {
     /** Plain-language user-facing toast title (no Rust command names or stack traces). */
@@ -99,9 +120,36 @@ export function reportActionError(options: ActionErrorOptions): ActionErrorResul
     return { id, message }
 }
 
+export function isSourceIdentityMissing(error: unknown): boolean {
+    return formatActionError(error, '').includes(SOURCE_IDENTITY_MISSING_CODE)
+}
+
+/**
+ * Normalize an unknown error with `formatActionError`, classify `SourceIdentityMissing`
+ * failures into the standard "Source identity missing" toast, or show a fallback
+ * error toast otherwise.
+ */
+export function reportSourceAwareError(
+    options: SourceErrorToastOptions,
+): SourceErrorToastResult {
+    const message = formatActionError(options.error, options.fallbackMessage)
+    const toast = useToast()
+
+    if (message.includes(SOURCE_IDENTITY_MISSING_CODE)) {
+        const missingMessage = options.missingSourceMessage ?? DEFAULT_MISSING_SOURCE_MESSAGE
+        const id = toast.error(SOURCE_IDENTITY_MISSING_TITLE, missingMessage)
+        return { id, message: missingMessage, isSourceIdentityMissing: true }
+    }
+
+    const id = toast.error(options.fallbackTitle, message)
+    return { id, message, isSourceIdentityMissing: false }
+}
+
 export function useActionError() {
     return {
         formatActionError,
         reportActionError,
+        isSourceIdentityMissing,
+        reportSourceAwareError,
     }
 }

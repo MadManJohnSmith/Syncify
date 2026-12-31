@@ -426,7 +426,7 @@ import {
   type MissingRelease,
 } from '@/api/library'
 import { formatServiceName } from '@/utils/serviceMetadata'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { useDownloadEnqueue } from '@/composables/useDownloadEnqueue'
 import { useToast } from '@/composables/useToast'
 import { usePlayer } from '@/composables/usePlayer'
 import { useVirtualWindow } from '@/composables/useVirtualWindow'
@@ -448,6 +448,7 @@ import type { ArtistDetail, ArtistTrackRow, QueueTrack } from '@/api/types'
 
 const TRACK_PAGE_SIZE = 100
 const TRACK_OVERSCAN = 8
+const { enqueueTrackDownload, enqueueTrackBatchDownload } = useDownloadEnqueue()
 const TRACK_SCROLL_THROTTLE_MS = 120
 
 const route = useRoute()
@@ -709,28 +710,16 @@ async function downloadArtistTracks(quality?: JobQuality) {
   }
   if (trackIds.length === 0) return
 
-  try {
-    const res = await enqueueDownloads({
-      target: 'tracks',
-      trackIds,
-      allowFallback: true,
-      jobKind: 'artist',
-      // C-47: el job lleva el nombre del artista en Downloads.
-      jobLabel: artist.value?.name,
-      // P-09/D-30: «Default» pide tu límite de Settings.
-      qualityPreference: quality ?? await defaultDownloadQuality(),
-    })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Nothing queued', refusal)
-    else toast.success('Queued for download', `${res.enqueued} tracks from ${artistName}`)
-  } catch (err: any) {
-    const errStr = String(err?.message || err || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'One or more tracks have no available streaming provider source.')
-    } else {
-      toast.error('Failed to queue download', errStr)
-    }
-  }
+  await enqueueTrackBatchDownload({
+    trackIds,
+    allowFallback: true,
+    jobKind: 'artist',
+    // C-47: el job lleva el nombre del artista en Downloads.
+    jobLabel: artist.value?.name,
+    // P-09/D-30: «Default» pide tu límite de Settings.
+    qualityPreference: quality ?? await defaultDownloadQuality(),
+    successDescription: (res) => `${res.enqueued} tracks from ${artistName}`,
+  })
 }
 
 function shufflePlay() {
@@ -787,19 +776,7 @@ async function playArtist(shuffle: boolean) {
 }
 
 async function downloadTrack(trackId: number, title: string) {
-  try {
-    const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], allowFallback: true })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Not queued', `${title}: ${refusal}`)
-    else toast.success('Queued for download', title)
-  } catch (err: any) {
-    const errStr = String(err?.message || err || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${title}" has no available streaming provider source.`)
-    } else {
-      toast.error('Failed to queue download', errStr)
-    }
-  }
+  await enqueueTrackDownload({ trackId, title })
 }
 
 // El corazón de la cabecera sigue los cambios hechos en otro sitio.

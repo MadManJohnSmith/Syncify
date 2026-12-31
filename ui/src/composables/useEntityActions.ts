@@ -12,7 +12,8 @@ import { usePlayer, type PlayerTrack } from './usePlayer'
 import { useToast, prompt } from './useToast'
 import * as libraryApi from '@/api/library'
 import { playlistsApi } from '@/api/playlists'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { enqueueDownloads } from '@/api/downloadEnqueue'
+import { useDownloadEnqueue, type BaseDownloadEnqueueOptions } from './useDownloadEnqueue'
 import { defaultDownloadQuality } from '@/api/settings'
 import { formatUserError } from '@/api/errorCatalog'
 import { openExternal } from '@/utils/openExternal'
@@ -42,6 +43,7 @@ export function useEntityActions() {
     const router = useRouter()
     const toast = useToast()
     const favorites = useFavoriteToggle()
+    const { enqueueTrackDownload, enqueueTrackBatchDownload } = useDownloadEnqueue()
 
     async function goTo(trackId: number, kind: 'album' | 'artist', knownId?: number | null, before?: () => void) {
         let id = knownId ?? null
@@ -57,14 +59,15 @@ export function useEntityActions() {
         void router.push({ name: kind === 'album' ? 'AlbumDetail' : 'ArtistDetail', params: { id: String(id) } })
     }
 
-    async function download(trackId: number, extra: Record<string, unknown> = {}) {
-        try {
-            const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], qualityPreference: await defaultDownloadQuality(), allowFallback: true, ...extra })
-            if (res.enqueued > 0) toast.success('Queued for download')
-            else toast.info('Not queued', res.skipReasons[0] ?? 'Already downloaded or queued.')
-        } catch (err) {
-            toast.error('Could not queue the download', formatUserError(err))
-        }
+    async function download(trackId: number, extra: Partial<BaseDownloadEnqueueOptions> = {}) {
+        const qualityPreference = extra.qualityPreference ?? await defaultDownloadQuality()
+        await enqueueTrackDownload({
+            ...extra,
+            trackId,
+            qualityPreference,
+            allowFallback: extra.allowFallback ?? true,
+            errorTitle: 'Could not queue the download',
+        })
     }
 
     async function addToPlaylist(trackId: number, playlistId: number) {
@@ -180,16 +183,22 @@ export function useEntityActions() {
     }
 
     async function downloadTracks(loadIds: () => Promise<number[]>, jobKind: 'album' | 'artist') {
+        let trackIds: number[]
         try {
-            const trackIds = await loadIds()
-            if (trackIds.length === 0) return
-            const res = await enqueueDownloads({ target: 'tracks', trackIds, qualityPreference: await defaultDownloadQuality(), allowFallback: true, jobKind })
-            const refusal = enqueueRefusal(res)
-            if (refusal) toast.warning('Nothing queued', refusal)
-            else toast.success('Queued for download', `${res.enqueued} of ${trackIds.length} tracks`)
+            trackIds = await loadIds()
         } catch (err) {
             toast.error('Could not queue the download', formatUserError(err))
+            return
         }
+        if (trackIds.length === 0) return
+        await enqueueTrackBatchDownload({
+            trackIds,
+            qualityPreference: await defaultDownloadQuality(),
+            allowFallback: true,
+            jobKind,
+            successDescription: (res) => `${res.enqueued} of ${trackIds.length} tracks`,
+            errorTitle: 'Could not queue the download',
+        })
     }
 
     function albumHandlers(album: { id: number; artistId?: number | null; title?: string | null }): CollectionMenuHandlers {
