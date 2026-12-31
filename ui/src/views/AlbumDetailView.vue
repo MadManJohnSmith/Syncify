@@ -317,17 +317,19 @@
               @dblclick="playFromRow(row)"
               @contextmenu.prevent="openTrackMenu($event, row)" 
             >
-              <!-- L-43/L-47: número de pista real; al pasar por la fila, reproducir desde aquí. -->
-              <span class="album-row__num w-8 text-center text-sm text-ink-2 tabular-nums group-hover:hidden" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
-              <button
-                type="button"
-                class="album-row__play w-8 hidden group-hover:flex items-center justify-center text-ink hover:text-accent-ink target-min"
-                :aria-label="`Play ${row.title}`"
-                data-testid="album-track-play"
-                @click="playFromRow(row)"
-              >
-                <AppIcon :name="ICONS.media.play" size="md" />
-              </button>
+              <!-- L-43/L-47: número de pista real; al pasar por la fila o enfocar, reproducir desde aquí. -->
+              <div class="index-play-slot w-8">
+                <span class="index-play-slot__num album-row__num w-8 text-center text-sm text-ink-2 tabular-nums" data-testid="album-track-number">{{ row.track_number ?? index + 1 }}</span>
+                <button
+                  type="button"
+                  class="index-play-slot__play album-row__play w-8 flex items-center justify-center text-ink hover:text-accent-ink target-min"
+                  :aria-label="`Play ${row.title}`"
+                  data-testid="album-track-play"
+                  @click="playFromRow(row)"
+                >
+                  <AppIcon :name="ICONS.media.play" size="md" />
+                </button>
+              </div>
               <!-- All tracks share the album cover. -->
               <TrackCover
                 class="album-row__cover"
@@ -1112,6 +1114,7 @@ onMounted(() => {
 
   .album-row__play {
     display: inline-flex;
+    opacity: 1;
   }
 }
 
@@ -1122,6 +1125,7 @@ onMounted(() => {
 
   .album-row__play {
     display: inline-flex;
+    opacity: 1;
   }
 }
 </style>

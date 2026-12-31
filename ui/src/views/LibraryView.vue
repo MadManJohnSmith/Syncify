@@ -1187,8 +1187,8 @@
                     </div>
 
                     <!-- Hover Overlay -->
-                    <div class="tile-overlay absolute inset-0 bg-shell/0 group-hover:bg-shell/75 transition-all duration-300 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 pointer-events-none">
-                      <button type="button" @click.stop="handleAlbumPlay(album)" class="relative z-10 pointer-events-auto w-12 h-12 rounded-full bg-accent text-on-accent flex items-center justify-center shadow-xl transform scale-75 group-hover:scale-100 transition-transform duration-300" title="Play album" :aria-label="`Play ${album.title}`">
+                    <div class="tile-overlay hover-reveal-overlay absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                      <button type="button" @click.stop="handleAlbumPlay(album)" class="hover-reveal-overlay__control relative z-10 pointer-events-auto w-12 h-12 rounded-full bg-accent text-on-accent flex items-center justify-center shadow-xl" title="Play album" :aria-label="`Play ${album.title}`">
                         <span class="material-symbols-outlined text-[28px]" aria-hidden="true">play_arrow</span>
                       </button>
                       <span class="absolute bottom-3 text-ink text-xs font-medium">{{ album.trackCount }} track{{ album.trackCount !== 1 ? 's' : '' }}</span>
@@ -4954,6 +4954,18 @@ onUnmounted(() => {
 .library-filters-panel {
   width: max-content;
   max-width: min(32rem, calc(100vw - 2rem));
+}
+
+/* Scope album cover dimming and reveal to hover or focus inside .tile-overlay
+   so focusing the sibling StretchedButton leaves the cover art clear. */
+.tile-overlay {
+  background-color: transparent;
+}
+
+.grid-tile:hover .tile-overlay,
+.tile-overlay:focus-within {
+  opacity: 1;
+  background-color: color-mix(in srgb, var(--bg-shell) 75%, transparent);
 }
 
 .filter-pills::-webkit-scrollbar {

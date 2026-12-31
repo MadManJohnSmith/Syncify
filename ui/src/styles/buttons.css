@@ -13,6 +13,11 @@
    .btn--icon         square, icon only (needs aria-label)
    .choice-card       full-width option in a modal ("pick one of these"),
                       title + one line of explanation, accent on hover/selected
+   .index-play-slot   stacks track number + Play button in one cell without
+                      display:none so keyboard focus reaches Play (WCAG 2.1.1)
+   .hover-reveal-overlay
+                      reveals overlaid action controls at full opacity/scale
+                      on hover, :focus-within, or :focus-visible (WCAG 2.4.7)
    ========================================================================== */
 @layer components {
   .btn {
@@ -81,4 +86,76 @@
   }
   .choice-card:disabled { opacity: 0.5; cursor: not-allowed; }
   .choice-card:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
+
+  /* Focus-reveal slot swap: stacks track number and Play button in the same
+     cell without display:none so the Play button stays in the desktop tab
+     order (WCAG 2.2 SC 2.1.1 / Technique G202 & SC 2.4.7 / C15, C45, G195). */
+  .index-play-slot {
+    display: inline-grid;
+    place-items: center;
+    position: relative;
+    flex-shrink: 0;
+  }
+  .index-play-slot__num,
+  .index-play-slot__play {
+    grid-area: 1 / 1;
+    transition: opacity var(--motion-fast) var(--motion-ease);
+  }
+  .index-play-slot__num {
+    opacity: 1;
+    pointer-events: none;
+  }
+  .index-play-slot__play {
+    opacity: 0;
+  }
+  .group:hover .index-play-slot__num,
+  .group:focus-within .index-play-slot__num,
+  .index-play-slot:hover .index-play-slot__num,
+  .index-play-slot:focus-within .index-play-slot__num,
+  .index-play-slot:has(.index-play-slot__play:focus-visible) .index-play-slot__num {
+    opacity: 0;
+  }
+  .group:hover .index-play-slot__play,
+  .group:focus-within .index-play-slot__play,
+  .index-play-slot:hover .index-play-slot__play,
+  .index-play-slot:focus-within .index-play-slot__play,
+  .index-play-slot__play:focus-within,
+  .index-play-slot__play:focus-visible {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .index-play-slot__num {
+      opacity: 0;
+    }
+    .index-play-slot__play {
+      opacity: 1;
+    }
+  }
+
+  /* Hover/focus-reveal overlay: reveals overlaid action controls at full
+     opacity and scale on hover, :focus-within, or :focus-visible without
+     requiring .group:focus-within so sibling StretchedButtons stay clear
+     (WCAG 2.2 SC 2.4.7 / C15, C45, G195). */
+  .hover-reveal-overlay {
+    opacity: 0;
+    transition: opacity var(--motion-fast) var(--motion-ease),
+      background-color var(--motion-fast) var(--motion-ease);
+  }
+  .hover-reveal-overlay:hover,
+  .hover-reveal-overlay:focus-within,
+  .hover-reveal-overlay:focus-visible,
+  .group:hover .hover-reveal-overlay {
+    opacity: 1;
+  }
+  .hover-reveal-overlay__control {
+    transform: scale(0.75);
+    transition: transform var(--motion-fast) var(--motion-ease);
+  }
+  .hover-reveal-overlay:hover .hover-reveal-overlay__control,
+  .hover-reveal-overlay:focus-within .hover-reveal-overlay__control,
+  .hover-reveal-overlay:focus-visible .hover-reveal-overlay__control,
+  .group:hover .hover-reveal-overlay .hover-reveal-overlay__control,
+  .hover-reveal-overlay__control:focus-visible {
+    transform: scale(1);
+  }
 }

@@ -579,7 +579,7 @@
                   <span class="material-symbols-outlined text-6xl text-ink-3">album</span>
                 </div>
               </div>
-              <button @click="openArtPicker" class="absolute inset-0 bg-base/70 opacity-0 group-hover:opacity-100 transition-opacity rounded-xl flex items-center justify-center">
+              <button type="button" @click="openArtPicker" class="hover-reveal-overlay absolute inset-0 bg-base/70 rounded-xl flex items-center justify-center">
                 <span class="text-ink text-sm font-medium">Change Art</span>
               </button>
             </div>
