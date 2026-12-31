@@ -9,11 +9,14 @@ const NODE_SPEC_PATTERNS = [
     'src/__tests__/styles/designTokens.spec.ts',
     'src/__tests__/styles/themeContrast.spec.ts',
     'src/styles/__tests__/renderLiteShadows.spec.ts',
+    'src/utils/__tests__/clock.spec.ts',
     'src/utils/__tests__/eqPresets.spec.ts',
     'src/utils/__tests__/lrcParser.spec.ts',
     'src/utils/__tests__/lyricsVersionChoice.spec.ts',
+    'src/utils/__tests__/playerTrack.spec.ts',
     'src/utils/__tests__/statusTelemetry.test.ts',
     'src/__tests__/design/scopedGlobalSelectors.spec.ts',
+    'src/__tests__/helpers/themeTokens.spec.ts',
     'src/__tests__/router/KeepAliveScoping.spec.ts',
     'src/__tests__/views/BatchSelectionOverlay.spec.ts',
     'src/__tests__/composables/libraryPlayFromHere.spec.ts',
@@ -21,15 +24,27 @@ const NODE_SPEC_PATTERNS = [
     'src/__tests__/composables/useAccountsStatus.spec.ts',
     'src/__tests__/composables/useAsyncState.spec.ts',
     'src/__tests__/composables/useDownloadSettings.spec.ts',
+    'src/__tests__/composables/useDownloadSettingsEqSaves.spec.ts',
     'src/__tests__/composables/useDownloadSettingsInflight.spec.ts',
     'src/__tests__/composables/useEnrichmentProgress.spec.ts',
     'src/__tests__/composables/useEntityActionsRadio.spec.ts',
+    'src/__tests__/composables/useGlobalTasks.spec.ts',
     'src/__tests__/composables/useGlobalTasksProgress.spec.ts',
+    'src/__tests__/composables/useGlobalTasksRetry.spec.ts',
     'src/__tests__/composables/useLiveAnnouncer.spec.ts',
+    'src/__tests__/composables/useMigration.spec.ts',
     'src/__tests__/composables/usePagedQueryCache.spec.ts',
+    'src/__tests__/composables/usePlayer.spec.ts',
+    'src/__tests__/composables/usePlayerAutoplay.spec.ts',
+    'src/__tests__/composables/usePlayerMpris.spec.ts',
+    'src/__tests__/composables/usePlayerPlayFrom.spec.ts',
+    'src/__tests__/composables/usePlayerProvider.spec.ts',
+    'src/__tests__/composables/usePlayerQueue.spec.ts',
+    'src/__tests__/composables/usePlayerStatus.spec.ts',
     'src/__tests__/composables/useToast.spec.ts',
     'src/__tests__/composables/useToastMasterSwitch.spec.ts',
     'src/__tests__/composables/useTrackBrowser.spec.ts',
+    'src/composables/__tests__/useFieldError.spec.ts',
     'src/__tests__/utils/albumTrackCount.spec.ts',
     'src/__tests__/utils/artGradient.spec.ts',
     'src/__tests__/utils/colorContrast.spec.ts',
@@ -47,13 +62,13 @@ const NODE_SPEC_PATTERNS = [
     'src/__tests__/utils/searchText.spec.ts',
     'src/__tests__/utils/serviceConnection.spec.ts',
     'src/__tests__/utils/serviceLogos.spec.ts',
+    'src/__tests__/utils/serviceMetadata.spec.ts',
+    'src/__tests__/utils/sliderValuetext.spec.ts',
     'src/__tests__/utils/smartPlaylistRules.spec.ts',
     'src/__tests__/utils/trackRowState.spec.ts',
 ];
 
 export default defineConfig({
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    plugins: [vue() as any],
     resolve: {
         alias: {
             '@': path.resolve(__dirname, 'src'),
@@ -61,21 +76,24 @@ export default defineConfig({
     },
     test: {
         globals: true,
-        setupFiles: ['./src/__tests__/setup.ts'],
         projects: [
             {
                 extends: true,
                 test: {
                     name: 'node',
                     environment: 'node',
+                    setupFiles: ['./src/__tests__/setup.ts'],
                     include: NODE_SPEC_PATTERNS,
                 },
             },
             {
                 extends: true,
+                // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                plugins: [vue() as any],
                 test: {
                     name: 'jsdom',
                     environment: 'jsdom',
+                    setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup.jsdom.ts'],
                     include: ['src/**/*.spec.ts', 'src/**/*.test.ts'],
                     exclude: NODE_SPEC_PATTERNS,
                 },

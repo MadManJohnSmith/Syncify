@@ -312,11 +312,11 @@ describe('S128A: Global Tasks & Sync Progress Suite', () => {
 
     it('coalesces a burst of non-terminal DOWNLOAD_PROGRESS updates into one tasks.value update per frame while flushing terminal transitions immediately', async () => {
         const rafCallbacks: FrameRequestCallback[] = []
-        const rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+        vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
             rafCallbacks.push(cb)
             return rafCallbacks.length
-        })
-        const cafSpy = vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {})
+        }))
+        vi.stubGlobal('cancelAnimationFrame', vi.fn(() => {}))
 
         try {
             const { tasks, activeTasks, initEventListeners } = useGlobalTasks()
@@ -407,8 +407,7 @@ describe('S128A: Global Tasks & Sync Progress Suite', () => {
 
             stopWatch()
         } finally {
-            rafSpy.mockRestore()
-            cafSpy.mockRestore()
+            vi.unstubAllGlobals()
         }
     })
 
