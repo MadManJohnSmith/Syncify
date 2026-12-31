@@ -19,7 +19,7 @@ import sys
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     import aiohttp  # noqa: F401
@@ -67,14 +67,18 @@ class TidalLoginBrowserTests(unittest.TestCase):
         # `login_with_device_code` abre su propia ClientSession, así que el
         # doble de aiohttp debe devolver la falsa para que `close()` sea
         # esperable.
-        with patch(
-            "services.tidal_auth.aiohttp.ClientSession",
-            return_value=_FakeSession(),
-        ), patch.object(
-            browser_launcher,
-            "open_in_system_browser",
-            side_effect=opener_side_effect,
-            return_value=open_result,
+        with (
+            patch(
+                "services.tidal_auth.aiohttp.ClientSession",
+                return_value=_FakeSession(),
+            ),
+            patch("services.tidal_auth.asyncio.sleep", AsyncMock()),
+            patch.object(
+                browser_launcher,
+                "open_in_system_browser",
+                side_effect=opener_side_effect,
+                return_value=open_result,
+            ),
         ):
             stderr = io.StringIO()
             with redirect_stderr(stderr):

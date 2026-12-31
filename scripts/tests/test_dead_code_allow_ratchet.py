@@ -17,6 +17,7 @@ que la deuda no vuelva por la puerta de atras: si reaparece el allow del caso
 conocido o aparece otro, la primera prueba falla con el detalle.
 """
 
+import functools
 import unittest
 from pathlib import Path
 
@@ -58,14 +59,19 @@ def _production_files():
     return files
 
 
-def _allow_sites():
-    """(ruta relativa, numero de allows) por fichero de produccion."""
-    sites = []
+@functools.lru_cache(maxsize=1)
+def _cached_allow_sites() -> tuple[tuple[str, int], ...]:
+    sites: list[tuple[str, int]] = []
     for path in _production_files():
         count = count_module_dead_code_allows(path.read_text(encoding="utf-8", errors="ignore"))
         if count:
             sites.append((path.relative_to(REPO_ROOT).as_posix(), count))
-    return sites
+    return tuple(sites)
+
+
+def _allow_sites():
+    """(ruta relativa, numero de allows) por fichero de produccion."""
+    return list(_cached_allow_sites())
 
 
 class DeadCodeAllowRatchetTests(unittest.TestCase):
