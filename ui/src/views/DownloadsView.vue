@@ -252,6 +252,8 @@
                 :class="['queue-grid queue-row cursor-pointer border-b border-line/50 text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent', ROW_CLASS[row.status], selectedId === row.id ? 'bg-elevated' : '']"
                 :data-testid="row.status === 'downloading' ? `active-download-${row.id}` : `download-row-${row.id}`"
                 :data-row-id="row.id"
+                :data-status="row.status"
+                :data-failure-cause="row.failure?.cause ?? ''"
                 :style="{ height: rowHeight + 'px' }"
                 :draggable="row.status === 'queued'"
                 role="listitem"
@@ -307,10 +309,10 @@
                       <span v-if="row.percent !== null" class="block h-full rounded-full bg-accent" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
                       <span v-else class="indeterminate block h-full" data-testid="progress-indeterminate"></span>
                     </span>
-                    <span class="w-10 shrink-0 text-right font-mono tabular-nums">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
+                    <span class="w-10 shrink-0 text-right font-mono tabular-nums" data-testid="row-progress-percent" :data-percent="row.percent !== null ? Math.round(row.percent) : 'indeterminate'">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
                   </template>
-                  <span class="min-w-0 flex-1 truncate text-ink-2" :title="row.note">{{ row.note }}</span>
-                  <button v-if="row.failure" type="button" :class="rowActionClass" data-testid="row-action" @click.stop="runAction(row.failure.actions[0], row)">
+                  <span class="min-w-0 flex-1 truncate text-ink-2" data-testid="row-note" :title="row.note">{{ row.note }}</span>
+                  <button v-if="row.failure" type="button" :class="rowActionClass" data-testid="row-action" :data-action="row.failure.actions[0]" @click.stop="runAction(row.failure.actions[0], row)">
                     {{ actionLabel(row.failure.actions[0], row) }}
                   </button>
                   <button v-if="row.blocked === 'auth'" type="button" :class="rowActionClass" data-testid="row-reconnect" @click.stop="runAction('accounts', row)">

@@ -91,7 +91,7 @@
       <!-- Toolbar: la selección en lote aparece solo cuando hay pistas marcadas.
            #884: va encima de la lista (como Library), no en el flujo, para que
            marcar la primera pista no empuje las filas bajo el cursor. -->
-      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg">
+      <div v-if="selectedTracks.length > 0" data-testid="batch-selection-overlay" class="absolute inset-x-0 top-0 z-20 px-4 py-3 border-b border-line bg-base shadow-lg" :data-selected-count="selectedTracks.length">
         <!-- Enhanced Batch Toolbar (shared SelectionBar — C-58) -->
         <SelectionBar
           :count="selectedTracks.length"
@@ -342,6 +342,9 @@
               <span
                 v-if="activePersistedVersion"
                 data-testid="active-version-badge"
+                :data-pinned="activePersistedVersion.pinned ? 'true' : 'false'"
+                :data-source="activePersistedVersion.source"
+                :data-format="activePersistedVersion.format"
                 :class="[
                   'flex items-center gap-1 px-2 py-1 text-xs font-medium rounded truncate max-w-[240px]',
                   activePersistedVersion.pinned ? 'bg-warn/10 text-warn' : 'bg-accent-soft text-accent'
@@ -415,7 +418,7 @@
             <span class="select-text">{{ importError }}</span>
           </div>
           <!-- Inline action feedback -->
-          <div v-if="actionMessage" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-center gap-2 border', actionMessageType === 'error' ? 'bg-error/10 border-error/30 text-error' : actionMessageType === 'success' ? 'bg-ok/10 border-ok/30 text-ok' : 'bg-info/10 border-info/30 text-info']">
+          <div v-if="actionMessage" data-testid="action-feedback" :data-feedback-type="actionMessageType" :class="['mx-6 mt-3 px-4 py-2 rounded-lg text-sm flex items-center gap-2 border', actionMessageType === 'error' ? 'bg-error/10 border-error/30 text-error' : actionMessageType === 'success' ? 'bg-ok/10 border-ok/30 text-ok' : 'bg-info/10 border-info/30 text-info']">
             <span class="material-symbols-outlined text-[16px]">{{ actionMessageType === 'error' ? 'error' : actionMessageType === 'success' ? 'check_circle' : 'info' }}</span>
             {{ actionMessage }}
           </div>
@@ -734,7 +737,7 @@
       hide-close
     >
       <!-- Progress Bar -->
-      <div class="mb-4">
+      <div class="mb-4" data-testid="batch-progress-dialog" :data-cancelling="batchProgress.cancelling ? 'true' : 'false'">
         <div class="flex items-center justify-between mb-2">
           <span class="text-sm text-ink-2">Progress</span>
           <span class="text-sm font-medium text-ink">{{ batchProgress.current }} / {{ batchProgress.total }}</span>
@@ -1182,6 +1185,11 @@
           v-for="version in versionsByQuality"
           :key="version.id"
           data-testid="lyrics-version-row"
+          :data-provider-id="version.provider_id"
+          :data-language="version.language ?? 'und'"
+          :data-format="version.format"
+          :data-active="version.active ? 'true' : 'false'"
+          :data-pinned="version.pinned ? 'true' : 'false'"
           :class="['p-4 border rounded-xl transition-colors', version.active ? 'border-accent/60 bg-accent-tint' : 'border-line hover:border-accent']"
         >
           <div class="flex items-start justify-between gap-2 mb-2">

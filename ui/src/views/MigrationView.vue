@@ -219,6 +219,7 @@
                     v-for="service in sourceServices"
                     :key="service.id"
                     :data-service-id="service.id"
+                    :data-connected="isConnected(service.id) ? 'true' : 'false'"
                     @click="selectTransferSource(service.id)"
                     :disabled="!isConnected(service.id)"
                     :class="[
@@ -276,6 +277,7 @@
                     v-for="service in destinationChoices"
                     :key="service.id"
                     :data-service-id="service.id"
+                    :data-connected="isConnected(service.id) ? 'true' : 'false'"
                     :aria-pressed="selectedDestination === service.id"
                     @click="selectDestination(service.id)"
                     :disabled="!isConnected(service.id) || (service.id === sourceService && (!selectedAccountExists(service.id, sourceAccount) || accountsForService(service.id).length <= 1))"
@@ -415,7 +417,7 @@
                           <span class="material-symbols-outlined text-ok">verified</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-ok" data-testid="preview-matched">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
+                          <p class="text-xl font-bold text-ok" data-testid="preview-matched" :data-count="previewSummary.matched" :data-percent="matchedPercent">{{ previewSummary.matched.toLocaleString() }} <span class="text-xs font-normal">({{ matchedPercent }}%)</span></p>
                           <p class="text-xs text-ink-2">Matched</p>
                         </div>
                       </div>
@@ -426,7 +428,7 @@
                           <span class="material-symbols-outlined text-warn">help</span>
                         </div>
                         <div>
-                          <p class="text-xl font-bold text-warn" data-testid="preview-unmatched">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
+                          <p class="text-xl font-bold text-warn" data-testid="preview-unmatched" :data-count="unmatchedCountDisplay" :data-percent="unmatchedPercent">{{ unmatchedCountDisplay.toLocaleString() }} <span class="text-xs font-normal">({{ unmatchedPercent }}%)</span></p>
                           <p class="text-xs text-ink-2">Without Match</p>
                         </div>
                       </div>
@@ -497,6 +499,7 @@
                         v-for="item in visibleReviewItems"
                         :key="item.id"
                         data-testid="review-item-row"
+                        :data-track-title="item.source_track_title"
                         class="match-row flex items-center gap-4 px-4 py-3 border-b border-line last:border-0 hover:bg-elevated"
                       >
                         <!-- Source Track -->
@@ -572,6 +575,7 @@
                   <button
                     @click="skipNotFound = !skipNotFound"
                     data-testid="skip-not-found-toggle"
+                    :data-unmatched-count="unmatchedCountDisplay"
                     class="inline-flex min-h-8 min-w-8 items-center justify-center rounded transition-colors hover:bg-elevated"
                   >
                     <span :class="['w-5 h-5 rounded border-2 flex items-center justify-center transition-colors', skipNotFound ? 'bg-accent border-accent text-on-accent' : 'border-line-strong']">
@@ -1071,6 +1075,7 @@
             v-for="result in migration.searchResults.value"
             :key="result.track_id"
             data-testid="manual-match-result"
+            :data-track-title="result.title"
             class="flex items-center gap-3 border-b border-line px-4 py-3 last:border-0 hover:bg-elevated"
           >
             <div class="min-w-0 flex-1">

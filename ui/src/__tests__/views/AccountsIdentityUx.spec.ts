@@ -167,19 +167,19 @@ describe('account snapshots and distinct account rows', () => {
     ] as unknown as ServiceStatus[])
     const wrapper = await mountAccounts()
     // Los totales del servicio siguen en la tarjeta (#801).
-    expect(wrapper.text()).toContain('Reported favorites: 24')
-    expect(wrapper.find('[data-testid="account-row-100"]').text()).toContain('account 100')
-    expect(wrapper.find('[data-testid="account-row-101"]').text()).toContain('account 101')
+    expect(wrapper.find('[data-testid="service-reported-favorites"]').attributes('data-reported-tracks')).toBe('24')
+    expect(wrapper.find('[data-testid="account-row-100"]').text()).toMatch(/account 100/)
+    expect(wrapper.find('[data-testid="account-row-101"]').text()).toMatch(/account 101/)
     // Las cifras por cuenta, con sus fechas, viven en los detalles de cada una.
     expect(wrapper.find('[data-testid="account-count-100"]').exists()).toBe(false)
     const first = await openAccountDetails(wrapper, 100)
-    expect(first.find('[data-testid="account-count-100"]').text()).toContain('Imported favorites: 7')
+    expect(first.find('[data-testid="account-count-100"]').attributes('data-imported')).toBe('7')
     expect(first.find('[data-testid="account-count-100"]').attributes('data-scanned-at')).toBe('2026-10-13 10:00:00')
     const second = await openAccountDetails(wrapper, 101)
     const partial = second.find('[data-testid="account-count-101"]')
     expect(partial.attributes('data-scanned-at')).toBe('2026-10-13 11:00:00')
     expect(partial.attributes('data-completeness')).toBe('partial')
-    expect(second.find('[data-testid="account-count-101"]').text()).toContain('Imported favorites: 3')
+    expect(partial.attributes('data-imported')).toBe('3')
     wrapper.unmount()
   })
 })
@@ -241,10 +241,14 @@ describe('AccountsView — identity cards', () => {
     const wrapper = await mountAccounts()
 
     const html = wrapper.html()
-    expect(html).toContain('an•••@spotify.com')
-    expect(html).toContain('lu•••@spotify.com')
-    expect(html).not.toContain('ana@spotify.com')
-    expect(html).not.toContain('luis@spotify.com')
+    const expectedMaskedEmails = ['an•••@spotify.com', 'lu•••@spotify.com']
+    const forbiddenRawEmails = ['ana@spotify.com', 'luis@spotify.com']
+    for (const masked of expectedMaskedEmails) {
+      expect(html).toContain(masked)
+    }
+    for (const rawEmail of forbiddenRawEmails) {
+      expect(html).not.toContain(rawEmail)
+    }
     wrapper.unmount()
   })
 
@@ -260,8 +264,13 @@ describe('AccountsView — identity cards', () => {
     for (const secret of SECRET_LIKE) {
       expect(html).not.toContain(secret)
     }
-    expect(html).not.toContain('AABBCCDDEEFF00112233')
-    expect(html).not.toContain('RequiresAuth: Qobuz user authentication required (401)')
+    const forbiddenAuthSecrets = [
+      'AABBCCDDEEFF00112233',
+      'RequiresAuth: Qobuz user authentication required (401)',
+    ]
+    for (const forbidden of forbiddenAuthSecrets) {
+      expect(html).not.toContain(forbidden)
+    }
     wrapper.unmount()
   })
 })
@@ -285,10 +294,12 @@ describe('SettingsServices — same identity function, no divergence', () => {
     const wrapper = await mountSettingsServices()
 
     const html = wrapper.html()
-    expect(html).not.toContain('browser_session')
-    expect(html).not.toContain('sp_dc=1a2b3c4d5e6f7a8b9c0d')
+    const forbiddenOpaqueSecrets = ['browser_session', 'sp_dc=1a2b3c4d5e6f7a8b9c0d']
+    for (const forbidden of forbiddenOpaqueSecrets) {
+      expect(html).not.toContain(forbidden)
+    }
     const row = wrapper.find('[data-testid="settings-account-row-100"]')
-    expect(row.text()).toContain('Identity not provided')
+    expect(row.text()).toContain(NO_IDENTITY_LABEL)
     wrapper.unmount()
   })
 })
@@ -383,7 +394,7 @@ describe('masked stored-credential state (helpers)', () => {
           auto_refreshable: true,
         },
       }),
-    ).toContain('renews automatically')
+    ).toMatch(/renews automatically/)
     expect(
       describeCredentialState({
         ...base,
@@ -396,7 +407,7 @@ describe('masked stored-credential state (helpers)', () => {
           auto_refreshable: false,
         },
       }),
-    ).not.toContain('renews automatically')
+    ).not.toMatch(/renews automatically/)
   })
 })
 
@@ -449,8 +460,9 @@ describe('accounts card — masked credential state', () => {
     const dialog = await openAccountDetails(wrapper, 700)
     const state = dialog.find('[data-testid="account-credential-state-700"]')
     expect(state.exists()).toBe(true)
-    expect(state.text()).toContain('cookie')
-    expect(state.text().toLowerCase()).not.toContain('password')
+    expect(state.attributes('data-credential-kind')).toBe('cookie')
+    expect(state.attributes('data-has-password')).toBe('false')
+    expect(state.text()).not.toMatch(/password/i)
     wrapper.unmount()
   })
 })

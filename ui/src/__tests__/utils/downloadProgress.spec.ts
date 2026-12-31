@@ -2,7 +2,7 @@
  * downloadProgress.spec.ts — tiempo restante y guía por motivo.
  */
 import { describe, it, expect } from 'vitest'
-import { formatEta, trackEtaSeconds, toDownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'
+import { attemptsLabel, formatEta, trackEtaSeconds, toDownloadRow, type EnrichedQueueItem } from '@/utils/downloadRow'
 import { CAUSE_GUIDE, describeFailure, FAILURE_CAUSES } from '@/utils/downloadFailure'
 import { getQualityStyle } from '@/utils/serviceBadges'
 import { getServiceInitial, getServiceSolidBadgeClass } from '@/utils/serviceMetadata'
@@ -166,5 +166,37 @@ describe('clases de fallo del backend', () => {
     })
     expect(repairChanged.title).toBe('Track file changed before completion')
     expect(repairChanged.actions).toEqual(['retry'])
+  })
+
+  it('formats failure titles, descriptions, primary actions, and terminal attempt labels', () => {
+    expect(describeFailure('identity_conflict', { service: 'Tidal', requested: 'Lossless' })).toMatchObject({
+      cause: 'identity',
+      title: 'No certain edition match',
+      actions: ['search', 'review', 'retry'],
+    })
+    expect(describeFailure('network_exhausted', { service: 'Qobuz', requested: 'Hi-Res' })).toMatchObject({
+      cause: 'network',
+      title: 'Connection dropped',
+      what: 'Every automatic retry failed.',
+      actions: ['retry'],
+    })
+    expect(describeFailure('unavailable_from_provider', { service: 'Tidal', requested: 'Lossless' })).toMatchObject({
+      cause: 'no_source',
+      title: 'Removed from Tidal',
+      actions: ['search', 'retry'],
+    })
+    expect(describeFailure('auth_invalid', { service: 'Tidal', requested: 'Hi-Res' })).toMatchObject({
+      cause: 'auth',
+      title: 'Tidal sign-in expired',
+      actions: ['accounts', 'retry'],
+    })
+    expect(describeFailure('rejected_quality', { service: 'Qobuz', requested: 'Lossless' })).toMatchObject({
+      cause: 'quality',
+      title: 'Not available in Lossless',
+      actions: ['settings', 'retry'],
+    })
+    const terminalLabel = attemptsLabel(item({ status: 'failed', retry_count: 99 }))
+    expect(terminalLabel).toContain('Stopped after a terminal failure')
+    expect(terminalLabel).not.toContain('99')
   })
 })

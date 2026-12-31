@@ -183,6 +183,8 @@
                 <h3 class="font-semibold text-ink text-lg">{{ service.name }}</h3>
                 <div class="flex items-center gap-2 mt-1">
                   <AppBadge
+                    data-testid="service-status-badge"
+                    :data-status="service.status"
                     :tone="service.status === 'connected' ? 'ok' : service.status === 'expiring' ? 'warn' : service.status === 'invalid' ? 'error' : 'neutral'"
                     :icon="service.status === 'connected' ? ICONS.status.success : service.status === 'expiring' ? ICONS.status.warning : service.status === 'invalid' ? ICONS.status.error : null"
                   >
@@ -204,7 +206,7 @@
                   <p class="text-sm font-semibold text-ink">{{ service.importedTracks }}</p>
                   <p class="text-label-sm text-ink-2 uppercase">Total Imported</p>
                   <!-- "Reported favorites" is the provider-declared total (snapshot), not what was imported. -->
-                  <p class="text-label-sm text-ink-2">Reported favorites: {{ service.reportedTracks }}</p>
+                  <p class="text-label-sm text-ink-2" data-testid="service-reported-favorites" :data-reported-tracks="service.reportedTracks">Reported favorites: {{ service.reportedTracks }}</p>
                 </div>
                 <div class="text-center p-2 rounded-lg">
                   <div class="flex items-center justify-center gap-1 mb-1">
@@ -250,7 +252,7 @@
 
             <!-- Session invalid message -->
             <div v-else-if="service.status === 'invalid'" class="mb-5">
-              <div class="p-3 bg-error/10 border border-error/20 rounded-lg" role="alert">
+              <div class="p-3 bg-error/10 border border-error/20 rounded-lg" role="alert" data-testid="service-auth-alert" :data-service-id="service.id">
                 <div class="flex items-start gap-2">
                   <span class="material-symbols-outlined text-[16px] text-error shrink-0 mt-0.5">error</span>
                   <div class="min-w-0">
@@ -262,6 +264,7 @@
                     <div v-if="!heldAccountNotice(service, service.name)" class="mt-2 relative z-10">
                       <button
                         type="button"
+                        data-testid="service-reconnect-btn"
                         @click.stop="reconnectService(service.id)"
                         :disabled="authLoading !== null"
                         class="min-h-8 px-2.5 py-1 rounded-md bg-error/10 text-error text-xs font-medium hover:bg-error/20 transition-colors"
@@ -688,7 +691,7 @@
               <div class="flex min-w-0 flex-col">
                 <span class="truncate text-sm font-medium text-ink font-mono" :title="path.path" data-testid="library-path-name">{{ path.path }}</span>
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1">
-                  <span class="text-xs text-ink-2">{{ path.tracks }} {{ path.tracks === '1' ? 'track' : 'tracks' }} in library</span>
+                  <span class="text-xs text-ink-2" data-testid="library-path-tracks" :data-track-count="path.tracks">{{ path.tracks }} {{ path.tracks === '1' ? 'track' : 'tracks' }} in library</span>
                   <span class="text-label-sm text-ink-3">•</span>
                   <span :class="['flex items-center gap-1 text-xs', path.status === 'scanned' ? 'text-ok' : 'text-warn']">
                     <span class="w-2 h-2 rounded-full" :class="path.status === 'scanned' ? 'bg-ok' : 'bg-warn'"></span>
@@ -931,6 +934,8 @@
                               v-else
                               class="px-2 py-1 text-ink-2 flex items-center gap-1"
                               :data-testid="`sync-scope-status-${acct.id}`"
+                              :data-scope="scopedSyncs[acct.id]!.scope"
+                              :data-state="scopedSyncs[acct.id]!.queued ? 'queued' : 'syncing'"
                             >
                               <span class="material-symbols-outlined text-[14px]" :class="{ 'animate-spin': !scopedSyncs[acct.id]!.queued }" aria-hidden="true">{{ scopedSyncs[acct.id]!.queued ? 'schedule' : 'sync' }}</span>
                               {{ scopedSyncLabel(acct.id) }}
@@ -995,10 +1000,16 @@
                           >
                             <div class="flex items-center gap-2 min-w-0">
                               <span class="material-symbols-outlined text-[16px] animate-spin text-accent" aria-hidden="true">sync</span>
-                              <span class="font-medium text-ink truncate">
+                              <span class="font-medium text-ink truncate" :data-testid="`sync-run-phase-${acct.id}`" :data-phase="liveRuns[acct.id]!.phase">
                                 {{ syncRunPhaseLabel(liveRuns[acct.id]!.phase) }}
                               </span>
-                              <span class="text-ink-2 shrink-0" :data-testid="`sync-run-counters-${acct.id}`">
+                              <span
+                                class="text-ink-2 shrink-0"
+                                :data-testid="`sync-run-counters-${acct.id}`"
+                                :data-seen="liveRuns[acct.id]!.seen"
+                                :data-reported-total="liveRuns[acct.id]!.reportedTotal ?? ''"
+                                :data-imported="liveRuns[acct.id]!.imported"
+                              >
                                 {{ liveRuns[acct.id]!.seen }} seen<span v-if="liveRuns[acct.id]!.reportedTotal != null"> of {{ liveRuns[acct.id]!.reportedTotal }}</span> · {{ liveRuns[acct.id]!.imported }} imported
                               </span>
                             </div>
@@ -1023,6 +1034,8 @@
                             <div
                               class="flex items-center justify-between gap-2"
                               :data-testid="`sync-run-last-${acct.id}`"
+                              :data-run-state="runStateOf(runHistory[acct.id]![0])"
+                              :data-imported-total="runHistory[acct.id]![0].imported_total"
                             >
                               <span class="text-ink-2 truncate">
                                 Last run:
@@ -1048,6 +1061,11 @@
                                 :key="entry.collection"
                                 class="px-2 py-0.5 rounded bg-elevated text-ink-2"
                                 :data-testid="`sync-run-coverage-${acct.id}-${entry.collection}`"
+                                :data-collection="entry.collection"
+                                :data-coverage="entry.coverage"
+                                :data-imported="entry.imported"
+                                :data-reported="entry.reported ?? ''"
+                                :data-percent="entry.percent ?? ''"
                               >
                                 {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
                               </span>
@@ -1084,6 +1102,12 @@
                                       v-for="entry in runCoverage[run.id] || []"
                                       :key="entry.collection"
                                       class="px-2 py-0.5 rounded bg-elevated"
+                                      :data-testid="`sync-run-history-coverage-${acct.id}-${run.id}-${entry.collection}`"
+                                      :data-collection="entry.collection"
+                                      :data-coverage="entry.coverage"
+                                      :data-imported="entry.imported"
+                                      :data-reported="entry.reported ?? ''"
+                                      :data-percent="entry.percent ?? ''"
                                     >
                                       {{ syncCollectionLabel(entry.collection) }}: {{ formatCoverage(entry) }}
                                     </span>
@@ -1099,6 +1123,8 @@
                             v-else-if="liveRuns[acct.id]?.terminal"
                             class="flex items-center justify-between gap-2"
                             :data-testid="`sync-run-last-${acct.id}`"
+                            :data-run-state="liveRuns[acct.id]!.status"
+                            :data-imported-total="liveRuns[acct.id]!.imported"
                           >
                             <span class="text-ink-2 truncate">
                               Last run: {{ syncRunStatusLabel(liveRuns[acct.id]!.status) }} ·
@@ -1162,7 +1188,7 @@
                     @click="loadServicePreferences(selectedService?.id)"
                   >Retry</button>
                 </div>
-                <div v-else class="space-y-4">
+                <div v-else class="space-y-4" data-testid="import-preferences-list">
                   <SectionHeading class="text-sm font-semibold text-ink">What will be imported:</SectionHeading>
                   <p class="text-xs text-ink-2">An account's Sync profile can override favorites, playlists, albums and artists.</p>
                   <div class="space-y-2.5">
@@ -1171,7 +1197,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">favorite</span>
                         <span class="text-sm font-medium text-ink-2">Favorite tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-favorite_tracks" v-model="servicePreferencesData.favorite_tracks" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1179,7 +1205,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">album</span>
                         <span class="text-sm font-medium text-ink-2">Favorite albums</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-favorite_albums" v-model="servicePreferencesData.favorite_albums" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1187,7 +1213,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">person</span>
                         <span class="text-sm font-medium text-ink-2">Favorite artists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-favorite_artists" v-model="servicePreferencesData.favorite_artists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1195,7 +1221,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">queue_music</span>
                         <span class="text-sm font-medium text-ink-2">Playlists</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-playlists" v-model="servicePreferencesData.playlists" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1203,7 +1229,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">shopping_bag</span>
                         <span class="text-sm font-medium text-ink-2">Purchases</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-purchases" v-model="servicePreferencesData.purchases" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1211,7 +1237,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">history</span>
                         <span class="text-sm font-medium text-ink-2">History / Library tracks</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-library_history" v-model="servicePreferencesData.library_history" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
 
                     <label class="flex items-center justify-between p-3 bg-elevated/60 rounded-lg cursor-pointer hover:bg-elevated transition-colors">
@@ -1219,7 +1245,7 @@
                         <span class="material-symbols-outlined text-[20px] text-accent">visibility</span>
                         <span class="text-sm font-medium text-ink-2">Appearances</span>
                       </div>
-                      <input type="checkbox" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
+                      <input type="checkbox" data-testid="import-pref-include_appearances" v-model="servicePreferencesData.include_appearances" class="w-4 h-4 rounded border-line-control accent-accent focus:ring-accent">
                     </label>
                   </div>
                 </div>
@@ -1397,6 +1423,8 @@
             :data-testid="`account-count-${detailsContext.account.id}`"
             :data-scanned-at="accountCount(detailsContext.service, detailsContext.account.id)?.scannedAt ?? ''"
             :data-completeness="accountCount(detailsContext.service, detailsContext.account.id)?.completeness"
+            :data-reported="accountCount(detailsContext.service, detailsContext.account.id)?.reported"
+            :data-imported="accountCount(detailsContext.service, detailsContext.account.id)?.imported"
           >
             Reported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.reported }} · Imported favorites: {{ accountCount(detailsContext.service, detailsContext.account.id)?.imported }}
             · {{ completenessLabel(accountCount(detailsContext.service, detailsContext.account.id)?.completeness) }}<span v-if="accountCount(detailsContext.service, detailsContext.account.id)?.stale"> · out of date</span>
@@ -1415,6 +1443,8 @@
             v-if="storedCredentialState(detailsContext.account).has_credential"
             class="flex items-center gap-1 text-ink-2"
             :data-testid="`account-credential-state-${detailsContext.account.id}`"
+            :data-credential-kind="storedCredentialState(detailsContext.account).kind"
+            :data-has-password="String(storedCredentialState(detailsContext.account).has_password)"
           >
             <span class="material-symbols-outlined text-[12px]" aria-hidden="true">{{ credentialStateIcon(detailsContext.account) }}</span>
             <span class="truncate">{{ describeCredentialState(detailsContext.account) }}</span>

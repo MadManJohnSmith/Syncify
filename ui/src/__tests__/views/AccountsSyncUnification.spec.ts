@@ -224,14 +224,19 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     // Modal is teleported to body and displays all required checkboxes
     const modalEl = document.body.querySelector('.service-settings-modal')
     expect(modalEl).not.toBeNull()
-    expect(modalEl!.textContent).toContain('What will be imported:')
-    expect(modalEl!.textContent).toContain('Favorite tracks')
-    expect(modalEl!.textContent).toContain('Favorite albums')
-    expect(modalEl!.textContent).toContain('Favorite artists')
-    expect(modalEl!.textContent).toContain('Playlists')
-    expect(modalEl!.textContent).toContain('Purchases')
-    expect(modalEl!.textContent).toContain('History / Library tracks')
-    expect(modalEl!.textContent).toContain('Appearances')
+    expect(modalEl!.querySelector('[data-testid="import-preferences-list"]')).not.toBeNull()
+    const expectedPrefKeys = [
+      'favorite_tracks',
+      'favorite_albums',
+      'favorite_artists',
+      'playlists',
+      'purchases',
+      'library_history',
+      'include_appearances',
+    ] as const
+    for (const key of expectedPrefKeys) {
+      expect(modalEl!.querySelector(`[data-testid="import-pref-${key}"]`), `import checkbox ${key}`).not.toBeNull()
+    }
 
     // Save changes
     const saveBtn = Array.from(modalEl!.querySelectorAll('button')).find(b => b.textContent?.includes('Save Changes')) as HTMLButtonElement
@@ -293,9 +298,9 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     await syncButton!.trigger('click')
     await flushPromises()
 
-    expect(invokedCommands).toContain('sync_service')
-    expect(invokedCommands).not.toContain('import_qobuz_library')
-    expect(invokedCommands).not.toContain('import_spotify_library')
+    expect(invokedCommands.includes('sync_service')).toBe(true)
+    expect(invokedCommands.includes('import_qobuz_library')).toBe(false)
+    expect(invokedCommands.includes('import_spotify_library')).toBe(false)
   })
 
   it('4b. R3: Apple Music and SoundCloud launch the same full sync as the rest (no partial-catalog veto)', async () => {
@@ -343,8 +348,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     await flushPromises()
 
     // The partial-catalog copy is gone from every card, in any language variant
-    expect(wrapper.text()).not.toContain('Full catalog sync is not available yet')
-    expect(wrapper.text()).not.toContain('Unavailable')
+    expect(wrapper.text()).not.toMatch(/Full catalog sync is not available yet|Unavailable/)
 
     // Apple Music and SoundCloud show exactly the same enabled Sync button as Spotify
     const cardNames = ['Spotify', 'Apple Music', 'SoundCloud']
@@ -367,8 +371,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     await appleSync!.trigger('click')
     await flushPromises()
 
-    expect(invokedSyncs).toContain('soundcloud')
-    expect(invokedSyncs).toContain('apple_music')
+    expect(invokedSyncs).toEqual(expect.arrayContaining(['soundcloud', 'apple_music']))
   })
 
   it('7. If backend returns 401 / RequiresAuth on sync, displays actionable reauthentication message', async () => {
@@ -393,14 +396,15 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     // Verify actionable reauthentication message and reconnect action in DOM
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
     expect(updatedSpotifyCard).toBeDefined()
-    expect(updatedSpotifyCard!.text()).toContain('needs reauthentication')
-    expect(updatedSpotifyCard!.text()).toContain('Reconnect Required')
+    expect(updatedSpotifyCard!.find('[data-testid="service-status-badge"]').attributes('data-status')).toBe('invalid')
+    expect(updatedSpotifyCard!.find('[data-testid="service-auth-alert"]').exists()).toBe(true)
     // LAST_AUTH_ERROR must NOT be echoed: the raw provider string can carry
     // credentials/cookies, so the UI shows a safe classification instead.
-    expect(updatedSpotifyCard!.text()).not.toContain('RequiresAuth: Qobuz user authentication required (401)')
-    expect(updatedSpotifyCard!.text()).not.toContain('RequiresAuth')
-    const reconnectBtn = updatedSpotifyCard!.findAll('button').find(b => b.text().includes('Reconnect'))
-    expect(reconnectBtn).toBeDefined()
+    const rawAuthError = 'RequiresAuth: Qobuz user authentication required (401)'
+    expect(updatedSpotifyCard!.text()).not.toContain(rawAuthError)
+    expect(updatedSpotifyCard!.text()).not.toMatch(/RequiresAuth/)
+    const reconnectBtn = updatedSpotifyCard!.find('[data-testid="service-reconnect-btn"]')
+    expect(reconnectBtn.exists()).toBe(true)
   })
 
   it.each([
@@ -469,8 +473,8 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(task?.status).toBe(expectedStatus)
     expect(task?.requiresAuth).toBe(false)
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
-    expect(updatedSpotifyCard!.text()).not.toContain('needs reauthentication')
-    expect(updatedSpotifyCard!.text()).not.toContain('Reconnect Required')
+    expect(updatedSpotifyCard!.find('[data-testid="service-status-badge"]').attributes('data-status')).toBe('connected')
+    expect(updatedSpotifyCard!.find('[data-testid="service-auth-alert"]').exists()).toBe(false)
     // La tarjeta sigue siendo sincronizable.
     expect(updatedSpotifyCard!.findAll('button').some(b => b.text().includes('Sync'))).toBe(true)
   })
@@ -709,10 +713,6 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     await flushPromises()
   }
 
-  function modalText(): string {
-    return document.body.querySelector('.service-settings-modal')?.textContent ?? ''
-  }
-
   beforeEach(() => {
     resetMocks()
     vi.clearAllMocks()
@@ -753,8 +753,12 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     })
     await flushPromises()
 
-    expect(modalText()).toContain('Importing favorites…')
-    expect(modalText()).toContain('12 seen of 40 · 5 imported')
+    const phase = document.body.querySelector('[data-testid="sync-run-phase-2"]')
+    expect(phase?.getAttribute('data-phase')).toBe('importing_favorite_tracks')
+    const counters = document.body.querySelector('[data-testid="sync-run-counters-2"]')
+    expect(counters?.getAttribute('data-seen')).toBe('12')
+    expect(counters?.getAttribute('data-reported-total')).toBe('40')
+    expect(counters?.getAttribute('data-imported')).toBe('5')
     expect(document.body.querySelector('[data-testid="sync-run-cancel-2"]')).not.toBeNull()
 
     wrapper.unmount()
@@ -810,7 +814,9 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     expect(syncCall!.args.service).toBe('apple_music')
     expect(syncCall!.args.accountId).toBe(4)
     expect(runInvoked.some(call => call.command === 'start_sync_run')).toBe(false)
-    expect(modalText()).toContain('Last run: Completed · 3 imported')
+    const lastRun = document.body.querySelector('[data-testid="sync-run-last-4"]')
+    expect(lastRun?.getAttribute('data-run-state')).toBe('completed')
+    expect(lastRun?.getAttribute('data-imported-total')).toBe('3')
 
     wrapper.unmount()
   })
@@ -862,14 +868,18 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
 
     const panel = document.body.querySelector('[data-testid="sync-run-panel-2"]') as HTMLElement
     expect(panel).not.toBeNull()
-    expect(panel.textContent).toContain('Partial (gaps)')
     // El eje de ejecución muestra el estado efectivo, no el persistido.
     const lastRun = document.body.querySelector('[data-testid="sync-run-last-2"]') as HTMLElement
-    expect(lastRun.textContent).toContain('Partial (gaps)')
-    expect(lastRun.textContent).not.toContain('Completed')
-    expect(panel.textContent).toContain('Favorites: 4 / 10 (40%)')
-    expect(panel.textContent).toContain('Playlists: unknown')
-    expect(panel.textContent).not.toContain('Playlists: 100')
+    expect(lastRun.getAttribute('data-run-state')).toBe('partial')
+    const favCoverage = document.body.querySelector('[data-testid="sync-run-coverage-2-favorites"]') as HTMLElement
+    expect(favCoverage.getAttribute('data-coverage')).toBe('reported')
+    expect(favCoverage.getAttribute('data-imported')).toBe('4')
+    expect(favCoverage.getAttribute('data-reported')).toBe('10')
+    expect(favCoverage.getAttribute('data-percent')).toBe('40')
+    const plCoverage = document.body.querySelector('[data-testid="sync-run-coverage-2-playlists"]') as HTMLElement
+    expect(plCoverage.getAttribute('data-coverage')).toBe('unknown')
+    expect(plCoverage.getAttribute('data-percent')).toBe('')
+    expect(plCoverage.textContent).not.toMatch(/100/)
 
     const entry = document.body.querySelector('[data-testid="sync-run-history-entry-2-71"]') as HTMLButtonElement
     expect(entry).not.toBeNull()
@@ -879,8 +889,14 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     expect(runInvoked.some(call => call.command === 'get_sync_run_coverage')).toBe(true)
     const detail = document.body.querySelector('[data-testid="sync-run-history-coverage-2-71"]') as HTMLElement
     expect(detail).not.toBeNull()
-    expect(detail.textContent).toContain('Favorites: 4 / 10 (40%)')
-    expect(detail.textContent).toContain('Playlists: unknown')
+    const histFav = detail.querySelector('[data-testid="sync-run-history-coverage-2-71-favorites"]') as HTMLElement
+    expect(histFav.getAttribute('data-coverage')).toBe('reported')
+    expect(histFav.getAttribute('data-imported')).toBe('4')
+    expect(histFav.getAttribute('data-reported')).toBe('10')
+    expect(histFav.getAttribute('data-percent')).toBe('40')
+    const histPl = detail.querySelector('[data-testid="sync-run-history-coverage-2-71-playlists"]') as HTMLElement
+    expect(histPl.getAttribute('data-coverage')).toBe('unknown')
+    expect(histPl.getAttribute('data-percent')).toBe('')
 
     wrapper.unmount()
   })
@@ -902,7 +918,9 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     const call = runInvoked.find(c => c.command === 'sync_account_scope')
     expect(call?.args).toEqual({ accountId: 2, scope: 'albums' })
     expect(runInvoked.some(c => c.command === 'sync_service')).toBe(false)
-    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Syncing: albums only')
+    const scopeStatus = () => document.body.querySelector('[data-testid="sync-scope-status-2"]')
+    expect(scopeStatus()?.getAttribute('data-scope')).toBe('albums')
+    expect(scopeStatus()?.getAttribute('data-state')).toBe('syncing')
 
     const eventBus = useEventBus()
     await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
@@ -911,14 +929,16 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
       imported_tracks_total: 0, terminal: false,
     })
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Queued: albums only')
+    expect(scopeStatus()?.getAttribute('data-scope')).toBe('albums')
+    expect(scopeStatus()?.getAttribute('data-state')).toBe('queued')
 
     await eventBus.emit(TauriEvents.SYNC_PROGRESS, {
       service: 'qobuz', account_id: 2, operation: 'sync', phase: 'importing_favorite_albums', status: 'running',
       current: 1, total: 3, message: 'Importing albums', imported_tracks_total: 0, terminal: false,
     })
     await flushPromises()
-    expect(document.body.querySelector('[data-testid="sync-scope-status-2"]')?.textContent).toContain('Syncing: albums only')
+    expect(scopeStatus()?.getAttribute('data-scope')).toBe('albums')
+    expect(scopeStatus()?.getAttribute('data-state')).toBe('syncing')
 
     resolveScopedSync?.({ service: 'qobuz', account_id: 2, success: true, message: 'ok', errors: [], scope: 'albums' })
     await flushPromises()
@@ -936,8 +956,8 @@ describe('AccountsSyncRunCard: la corrida de Apple usa la misma tarjeta (#68)', 
     const select = document.body.querySelector('[data-testid="sync-scope-select-4"]') as HTMLSelectElement
     expect(select).not.toBeNull()
     const offered = Array.from(select.options).map(option => option.value).filter(Boolean)
-    expect(offered).not.toContain('artists')
-    expect(offered).toContain('albums')
+    expect(offered.includes('artists')).toBe(false)
+    expect(offered.includes('albums')).toBe(true)
 
     wrapper.unmount()
   })
