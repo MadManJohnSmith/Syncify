@@ -77,4 +77,90 @@ describe('IdentityReviewsView — empty albums', () => {
         await flushPromises()
         expect(sent(calls, 'undo_empty_upc_album_decision')).toEqual([{ decisionId: 5 }])
     })
+
+    it('virtualizes 2,000 empty albums and 2,000 decided albums while keeping full counts', async () => {
+        const manyPending = Array.from({ length: 2000 }, (_, i) => ({
+            album: ref(i + 1),
+            class: 'no_twin',
+            twins: [],
+            decision: null,
+        }))
+        const manyDecided = Array.from({ length: 2000 }, (_, i) => ({
+            album: ref(5000 + i),
+            class: 'ambiguous',
+            twins: [],
+            decision: { id: 100 + i, albumId: 5000 + i, decision: 'kept' },
+        }))
+        mockInvoke((command, args) => {
+            if (command !== 'list_empty_upc_albums') return null
+            const include = (args as { includeDecided: boolean }).includeDecided
+            return {
+                albums: manyPending,
+                totalPending: 2000,
+                decided: include ? manyDecided : [],
+                decidedCount: 2000,
+            }
+        })
+
+        const wrapper = await mountView()
+        const pendingRows = wrapper.findAll('[data-testid="reviews-queue-item"]')
+        expect(pendingRows.length).toBeGreaterThan(0)
+        expect(pendingRows.length).toBeLessThan(60)
+        expect(wrapper.get('[data-testid="reviews-tab-album"]').text()).toMatch(/\(2000\)/)
+
+        await wrapper.get('[data-testid="reviews-album-decided-toggle"]').trigger('click')
+        await flushPromises()
+
+        const decidedRows = wrapper.findAll('[data-testid="reviews-album-decided"]')
+        expect(decidedRows.length).toBeGreaterThan(0)
+        expect(decidedRows.length).toBeLessThan(60)
+        wrapper.unmount()
+    })
+
+    it('scoped-reloads only list_empty_upc_albums on decide, link, undo, toggleDecided, and showMoreAlbums', async () => {
+        let tracking = false
+        const callsAfterMount: string[] = []
+        mockInvoke((command, args) => {
+            if (tracking) callsAfterMount.push(command)
+            if (command !== 'list_empty_upc_albums') return null
+            const include = (args as { includeDecided: boolean }).includeDecided
+            return { albums: [linkable, lonely], totalPending: 250, decided: include ? [kept] : [], decidedCount: 1 }
+        })
+
+        const wrapper = await mountView()
+        tracking = true
+
+        // decideAlbum
+        await wrapper.find('[data-testid="reviews-album-keep-1"]').trigger('click')
+        await flushPromises()
+        expect(callsAfterMount).toEqual(['decide_empty_upc_album', 'list_empty_upc_albums'])
+
+        // linkAlbum (two clicks)
+        callsAfterMount.length = 0
+        await wrapper.find('[data-testid="reviews-album-link-1"]').trigger('click')
+        await wrapper.find('[data-testid="reviews-album-link-1"]').trigger('click')
+        await flushPromises()
+        expect(callsAfterMount).toEqual(['link_empty_upc_album', 'list_empty_upc_albums'])
+
+        // showMoreAlbums
+        callsAfterMount.length = 0
+        await wrapper.find('[data-testid="reviews-album-more"]').trigger('click')
+        await flushPromises()
+        expect(callsAfterMount).toEqual(['list_empty_upc_albums'])
+
+        // toggleDecided
+        callsAfterMount.length = 0
+        await wrapper.find('[data-testid="reviews-album-decided-toggle"]').trigger('click')
+        await flushPromises()
+        expect(callsAfterMount).toEqual(['list_empty_upc_albums'])
+
+        // undoAlbum
+        callsAfterMount.length = 0
+        await wrapper.find('[data-testid="reviews-album-undo-3"]').trigger('click')
+        await flushPromises()
+        expect(callsAfterMount).toEqual(['undo_empty_upc_album_decision', 'list_empty_upc_albums'])
+
+        expect(wrapper.find('[data-testid="identity-reviews-loading"]').exists()).toBe(false)
+        wrapper.unmount()
+    })
 })

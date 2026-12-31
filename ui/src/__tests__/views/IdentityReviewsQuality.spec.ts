@@ -174,4 +174,30 @@ describe('Reviews · Quality', () => {
         expect(rows[0].attributes('data-code')).toBe('lyrics_filler')
         expect(wrapper.get('[data-testid="reviews-tab-quality"] .view-tab__count').text()).toBe('(1)')
     })
+
+    it('virtualizes 2,000 quality signals while keeping full tab count intact', async () => {
+        const manySignals = Array.from({ length: 2000 }, (_, i) => ({
+            ...signal,
+            track_id: i + 1,
+            evidence: `Track ${i + 1} - 2017 Remaster`,
+            title: `Track ${i + 1} - 2017 Remaster`,
+            proposed_title: `Track ${i + 1}`,
+        }))
+        mockInvoke((command) => {
+            if (command === 'list_library_signals') {
+                return { total: 2000, signals: manySignals }
+            }
+            return []
+        })
+
+        const wrapper = mount(IdentityReviewsView)
+        await flushPromises()
+
+        const rows = wrapper.findAll('[data-testid="reviews-signal"]')
+        expect(rows.length).toBeGreaterThan(0)
+        expect(rows.length).toBeLessThan(60)
+        expect(wrapper.get('[data-testid="reviews-tab-quality"] .view-tab__count').text()).toBe('(2000)')
+        expect(wrapper.get('[data-testid="identity-reviews-pending"]').text()).toMatch(/^2000/)
+        wrapper.unmount()
+    })
 })

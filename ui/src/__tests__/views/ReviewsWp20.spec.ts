@@ -9,6 +9,7 @@ import { resolveTrackIdentityReview } from '@/api/trackIdentityReviews'
 import { applyTrackMergeProposals, mergeTrackDuplicates, undoTrackMerge } from '@/api/trackDuplicates'
 import { onLibraryPagesInvalidated } from '@/composables/libraryCacheInvalidation'
 import { aggregatePlaylists } from '@/utils/playlistCatalog'
+import { filterUncoveredProposals } from '@/utils/reviewDeduplication'
 import { mockInvoke, resetMocks } from '../setup'
 
 const push = vi.fn()
@@ -137,5 +138,36 @@ describe('merged playlists (P-29)', () => {
         const catalog = aggregatePlaylists([playlist(1, null), playlist(2, 1)], {})
         expect(catalog.services[0].playlists.map(p => p.id)).toEqual([1])
         expect(catalog.services[0].playlists[0].mergedSources.map(p => p.id)).toEqual([2])
+    })
+})
+
+describe('indexed proposal deduplication', () => {
+    it('matches the nested scan across 2,000 clusters and 2,000 proposals and runs significantly faster', () => {
+        const clusters = Array.from({ length: 2000 }, (_, i) => ({
+            clusterId: i + 1,
+            tracks: [track(i * 3 + 1), track(i * 3 + 2), track(i * 3 + 3)],
+        }))
+        // Half covered by an existing cluster, half uncovered (cross-cluster or new tracks).
+        const proposals = Array.from({ length: 2000 }, (_, i) => {
+            if (i % 2 === 0) {
+                return { rule: 'same_song', keep: track(i * 3 + 1), merge: [track(i * 3 + 2)] }
+            }
+            return { rule: 'same_recording', keep: track(i * 3 + 1), merge: [track(100000 + i)] }
+        })
+
+        const baselineStart = performance.now()
+        const clustered = clusters.map(d => new Set(d.tracks.map(t => t.id)))
+        const baselineResult = proposals.filter(
+            p => !clustered.some(ids => [p.keep, ...p.merge].every(t => ids.has(t.id))),
+        )
+        const baselineMs = performance.now() - baselineStart
+
+        const indexedStart = performance.now()
+        const indexedResult = filterUncoveredProposals(proposals, clusters)
+        const indexedMs = performance.now() - indexedStart
+
+        expect(indexedResult).toEqual(baselineResult)
+        expect(indexedResult).toHaveLength(1000)
+        expect(indexedMs).toBeLessThan(baselineMs)
     })
 })
