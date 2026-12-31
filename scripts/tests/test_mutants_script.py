@@ -240,7 +240,8 @@ class MutantsWorkflowToolsTest(unittest.TestCase):
         )
         self.assertIsNotNone(rust_cache)
         rust_cache_with = rust_cache.get("with") or {}
-        self.assertIn("matrix.crate", str(rust_cache_with.get("shared-key", "")))
+        self.assertEqual(rust_cache_with.get("shared-key"), "mutants")
+        self.assertIs(rust_cache_with.get("cache-targets"), False)
         self.assertEqual(
             rust_cache_with.get("save-if"),
             "${{ github.ref == 'refs/heads/main' }}",
