@@ -148,10 +148,10 @@ describe('Single-source migration wizard consolidation', () => {
     expect(wrapper.find('[data-testid="mode-transfer"]').exists()).toBe(false)
 
     const stepProgress = wrapper.find('.step-progress')
-    expect(stepProgress.classes()).not.toContain('overflow-x-auto')
+    expect(stepProgress.classes('overflow-x-auto')).toBe(false)
     const stepList = stepProgress.find('ol')
-    expect(stepList.classes()).toContain('grid-cols-1')
-    expect(stepList.classes()).not.toContain('min-w-[420px]')
+    expect(stepList.classes('grid-cols-1')).toBe(true)
+    expect(stepList.classes('min-w-[420px]')).toBe(false)
 
     const steps = wrapper.findAll('.step-progress [data-testid^="wizard-step-"]')
     expect(steps.map(s => s.attributes('data-testid'))).toEqual([
