@@ -46,7 +46,7 @@ impl TempoSource {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "Manual" => Self::Manual,
             "StreamingMetadata" | "qobuz" | "tidal" | "deezer" | "apple_music" => {
@@ -506,9 +506,7 @@ impl TempoAnalyzer {
             let y_prev = weighted_ac[best_lag - 1];
             let y_curr = weighted_ac[best_lag];
             let y_next = weighted_ac[best_lag + 1];
-            ((2.0 * y_curr - y_prev - y_next) / y_curr)
-                .max(0.0)
-                .min(1.0)
+            ((2.0 * y_curr - y_prev - y_next) / y_curr).clamp(0.0, 1.0)
         } else {
             0.0
         };
@@ -992,7 +990,7 @@ impl TempoAnalyzer {
 
         // Check precedence: Manual > StreamingMetadata > MusicBrainz > SpotifyMetadata > LocalAudioAnalysis
         if let Some(src) = current_source.as_deref() {
-            let existing_src = TempoSource::from_str(src);
+            let existing_src = TempoSource::parse(src);
             if existing_src == TempoSource::Manual && !force {
                 return Ok(BpmAnalysisResult {
                     bpm: current_bpm.map(|b| b.round() as u32),

@@ -572,7 +572,7 @@ pub fn calculate_album_replaygain(
     let album_lufs = 10.0 * mean_power.log10();
     let album_gain_db = target - album_lufs;
     let album_gain_str = format!("{:+.2} dB", album_gain_db);
-    let album_peak_str = format!("{:.6}", max_peak.min(1.0).max(0.0));
+    let album_peak_str = format!("{:.6}", max_peak.clamp(0.0, 1.0));
 
     Some((album_lufs, album_gain_db, album_gain_str, album_peak_str))
 }

@@ -2131,6 +2131,7 @@ struct LedgerScanBatch {
 /// If `path_override` is specified:
 /// - A single file will be reconciled against the corresponding track in the database.
 /// - A directory will be scanned recursively for `.flac` files.
+///
 /// If `path_override` is None, all FLAC files registered in the `downloads` ledger are checked.
 pub async fn reconcile_musicbrainz_from_physical_flacs(
     db: &sqlx::SqlitePool,

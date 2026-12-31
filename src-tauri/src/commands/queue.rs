@@ -4382,8 +4382,10 @@ pub async fn perform_preflight_download_batch(
     let strict = strict_quality.unwrap_or(false);
     let fallback = allow_fallback.unwrap_or(true);
 
-    let mut summary = PreflightSummaryCounts::default();
-    summary.requested_total = track_ids.len() as i64;
+    let mut summary = PreflightSummaryCounts {
+        requested_total: track_ids.len() as i64,
+        ..Default::default()
+    };
 
     let tracks_result = evaluate_tracks_preflight_batch(
         db,
