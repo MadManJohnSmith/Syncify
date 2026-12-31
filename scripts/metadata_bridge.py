@@ -5,8 +5,6 @@ Metadata Bridge - CLI interface to enrich track metadata.
 Usage:
     python metadata_bridge.py enrich <track> <artist> [--isrc <isrc>] [--album <album>]
     python metadata_bridge.py enrich-batch  # NDJSON tracks on stdin -> NDJSON results on stdout
-    python metadata_bridge.py match <track> <artist> [--isrc <isrc>]
-    python metadata_bridge.py features <isrc>  # Get Spotify audio features
 
 Returns JSON:
     {"success": true/false, "data": {...}, "error": "..."}
@@ -238,81 +236,6 @@ def run_enrich_batch(
     return 0
 
 
-def match_track(track: str, artist: str, isrc: str | None = None):
-    """Match track to MusicBrainz database."""
-    from services.musicbrainz_matcher import MusicBrainzMatcher
-    
-    matcher = MusicBrainzMatcher(verbose=True)
-    
-    try:
-        result = matcher.enrich_track(
-            title=track,
-            artist=artist,
-            isrc=isrc
-        )
-        
-        if result:
-            data = {
-                "id": getattr(result, "id", None),
-                "title": getattr(result, "title", None),
-                "artist": getattr(result, "artist", None),
-                "artist_id": getattr(result, "artist_id", None),
-                "album": getattr(result, "album", None),
-                "album_id": getattr(result, "album_id", None),
-                "release_date": getattr(result, "release_date", None),
-                "genres": getattr(result, "genres", None),
-                "isrc": getattr(result, "isrc", None),
-                "duration_ms": getattr(result, "duration_ms", None),
-                "score": getattr(result, "score", None),
-            }
-            data = {k: v for k, v in data.items() if v is not None}
-            return data
-        else:
-            raise BridgeFailure("No match found")
-            
-    except Exception as e:
-        raise BridgeFailure(str(e)) from e
-
-
-def get_spotify_features(isrc: str):
-    """Get Spotify audio features for a track by ISRC."""
-    from services.metadata_enrichment import SpotifyEnricher
-    
-    client_id = os.getenv("SPOTIFY_CLIENT_ID")
-    client_secret = os.getenv("SPOTIFY_CLIENT_SECRET")
-    
-    if not client_id or not client_secret:
-        raise BridgeFailure("SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET required")
-    
-    async def _get_features():
-        async with SpotifyEnricher(client_id, client_secret) as enricher:
-            # First search for track by ISRC
-            track_id = await enricher.search_by_isrc(isrc)
-            if not track_id:
-                return None
-            
-            # Get audio features
-            features = await enricher.get_audio_features(track_id)
-            track_info = await enricher.get_track_info(track_id)
-            
-            return {
-                "track_id": track_id,
-                "features": features,
-                "track_info": track_info,
-            }
-    
-    try:
-        result = asyncio.run(_get_features())
-        
-        if result:
-            return result
-        else:
-            raise BridgeFailure("Track not found on Spotify")
-            
-    except Exception as e:
-        raise BridgeFailure(str(e)) from e
-
-
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Enrich track metadata")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -330,16 +253,6 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Batch enrich tracks from NDJSON stdin and stream NDJSON results to stdout",
     )
 
-    # Match command
-    match_parser = subparsers.add_parser("match", help="Match to MusicBrainz")
-    match_parser.add_argument("track", help="Track title")
-    match_parser.add_argument("artist", help="Artist name")
-    match_parser.add_argument("--isrc", help="ISRC code")
-
-    # Features command
-    features_parser = subparsers.add_parser("features", help="Get Spotify audio features")
-    features_parser.add_argument("isrc", help="ISRC code")
-
     return parser
 
 
@@ -355,10 +268,6 @@ def main(argv: list[str] | None = None):
 def _handle(args):
     if args.command == "enrich":
         return enrich_track(args.track, args.artist, args.isrc, args.album)
-    if args.command == "match":
-        return match_track(args.track, args.artist, args.isrc)
-    if args.command == "features":
-        return get_spotify_features(args.isrc)
     raise BridgeFailure(f"Unknown command: {args.command}")
 
 
