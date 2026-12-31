@@ -296,3 +296,146 @@ async fn test_dashboard_snapshot_upserts_todays_row() {
         .unwrap();
     assert_eq!(rows, 1, "one snapshot row for today, not one per call");
 }
+
+#[tokio::test]
+async fn test_dashboard_snapshot_empty_library_defaults_and_single_connection_pool() {
+    let pool = setup_test_db().await;
+
+    let app = tauri::test::mock_app();
+    app.manage(AppState {
+        db: pool.clone(),
+        worker_state: DownloadWorkerState::new(2),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    });
+
+    let payload = get_dashboard_snapshot(app.state::<AppState>(), 30)
+        .await
+        .expect("empty library get_dashboard_snapshot must succeed without deadlock");
+
+    assert_eq!(payload.stats.total_tracks, 0);
+    assert_eq!(payload.snapshot.total_tracks, 0);
+    assert_eq!(payload.snapshot.tracks_lossless, 0);
+    assert_eq!(payload.snapshot.tracks_hires, 0);
+    assert_eq!(payload.snapshot.tracks_with_lyrics, 0);
+    assert_eq!(payload.metadata.total_tracks, 0);
+    assert!(
+        payload.metadata.average_completeness.abs() < 1e-9,
+        "empty library average_completeness must be 0.0, got {}",
+        payload.metadata.average_completeness
+    );
+    assert_eq!(payload.snapshots.len(), 1);
+    assert_eq!(payload.snapshots[0].id, payload.snapshot.id);
+}
+
+#[tokio::test]
+async fn test_dashboard_snapshot_counts_album_only_artists_equally() {
+    let pool = setup_test_db().await;
+    seed_library(&pool).await;
+
+    let alb_extra: i64 =
+        sqlx::query_scalar("INSERT INTO albums (title) VALUES ('Album Extra') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let album_only_artist: i64 =
+        sqlx::query_scalar("INSERT INTO artists (name) VALUES ('Album Only Artist') RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("INSERT INTO album_artists (album_id, artist_id) VALUES (?, ?)")
+        .bind(alb_extra)
+        .bind(album_only_artist)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let app = tauri::test::mock_app();
+    app.manage(AppState {
+        db: pool.clone(),
+        worker_state: DownloadWorkerState::new(2),
+        enrichment_state: EnrichmentWorkerState::new(),
+        concurrency_manager: Arc::new(ConcurrencyManager::new()),
+        identity_duplicates_cache: Default::default(),
+        storage_stats_cache: Default::default(),
+    });
+
+    let payload = get_dashboard_snapshot(app.state::<AppState>(), 30)
+        .await
+        .expect("get_dashboard_snapshot must succeed");
+    let standalone = syncify_tauri_lib::commands::dashboard::read_unified_library_counts(&pool)
+        .await
+        .expect("read_unified_library_counts must succeed");
+
+    // 2 track artists + 1 favorite artist + 1 album-only artist = 4 (orphan excluded).
+    assert_eq!(payload.snapshot.total_artists, 4);
+    assert_eq!(standalone.snap_total_artists, 4);
+    assert_eq!(payload.stats.total_artists, 5);
+}
+
+#[tokio::test]
+async fn test_dashboard_snapshot_query_plan_has_no_union_temp_btree_and_single_tracks_scan() {
+    let pool = setup_test_db().await;
+
+    let counts_sql = syncify_tauri_lib::commands::dashboard::unified_library_counts_snapshot_sql();
+    let counts_plan: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as(&format!("EXPLAIN QUERY PLAN {counts_sql}"))
+            .fetch_all(&pool)
+            .await
+            .expect("EXPLAIN QUERY PLAN on snapshot counts must succeed");
+    let counts_details: Vec<&str> = counts_plan.iter().map(|(_, _, _, d)| d.as_str()).collect();
+
+    assert!(
+        !counts_details
+            .iter()
+            .any(|d| d.contains("UNION USING TEMP B-TREE") || d.contains("TEMP B-TREE")),
+        "snapshot counts query must not build a UNION/TEMP B-TREE, got plan: {counts_details:?}"
+    );
+
+    let counts_full_tracks_scans = counts_details
+        .iter()
+        .filter(|d| {
+            **d == "SCAN tracks"
+                || (d.starts_with("SCAN tracks ") && !d.contains("USING COVERING INDEX"))
+        })
+        .count();
+    assert_eq!(
+        counts_full_tracks_scans, 0,
+        "snapshot counts query must not perform full-table SCAN tracks passes, got plan: {counts_details:?}"
+    );
+
+    let score = syncify_tauri_lib::services::metadata_score::joined_score_sql(&pool).await;
+    let metadata_sql =
+        syncify_tauri_lib::commands::metadata::metadata_stats_with_audio_quality_sql(&score);
+    let metadata_plan: Vec<(i64, i64, i64, String)> =
+        sqlx::query_as(&format!("EXPLAIN QUERY PLAN {metadata_sql}"))
+            .fetch_all(&pool)
+            .await
+            .expect("EXPLAIN QUERY PLAN on metadata_stats_with_audio_quality must succeed");
+    let metadata_details: Vec<&str> = metadata_plan
+        .iter()
+        .map(|(_, _, _, d)| d.as_str())
+        .collect();
+
+    let metadata_tracks_scans = metadata_details
+        .iter()
+        .filter(|d| {
+            **d == "SCAN t"
+                || **d == "SCAN tracks"
+                || ((d.starts_with("SCAN t ") || d.starts_with("SCAN tracks "))
+                    && !d.contains("USING COVERING INDEX"))
+        })
+        .count();
+    assert_eq!(
+        metadata_tracks_scans, 1,
+        "metadata_stats_with_audio_quality must perform exactly 1 full-table tracks scan, got plan: {metadata_details:?}"
+    );
+    assert!(
+        !metadata_details
+            .iter()
+            .any(|d| d.contains("TEMP B-TREE")),
+        "metadata_stats_with_audio_quality must not regress to a temp B-tree CTE, got plan: {metadata_details:?}"
+    );
+}

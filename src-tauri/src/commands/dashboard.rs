@@ -1,5 +1,5 @@
 use super::{
-    default_download_path, get_metadata_stats, resolve_effective_download_paths,
+    default_download_path, metadata_stats_with_audio_quality, resolve_effective_download_paths,
     EffectiveDownloadPaths, LibraryStats, LyricsStats, MetadataStats,
 };
 use crate::AppState;
@@ -64,6 +64,71 @@ pub struct UnifiedLibraryCounts {
     pub snap_tracks_hires: i64,
 }
 
+/// Base columns of `UnifiedLibraryCounts` read concurrently in
+/// `get_dashboard_snapshot`, omitting the lyrics subselect (computed in
+/// `fetch_unified_lyrics_stats`) and the two unindexed `tracks.audio_quality`
+/// subselects (folded into `metadata_stats_with_audio_quality`).
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct SnapshotBaseLibraryCounts {
+    total_tracks: i64,
+    total_artists: i64,
+    total_albums: i64,
+    total_downloads: i64,
+    queued_downloads: i64,
+    active_downloads: i64,
+    library_entries: i64,
+    playlists: i64,
+    services_with_data: i64,
+    snap_total_albums: i64,
+    snap_total_artists: i64,
+    snap_total_size_bytes: i64,
+}
+
+impl SnapshotBaseLibraryCounts {
+    fn into_unified(
+        self,
+        snap_tracks_with_lyrics: i64,
+        snap_tracks_lossless: i64,
+        snap_tracks_hires: i64,
+    ) -> UnifiedLibraryCounts {
+        UnifiedLibraryCounts {
+            total_tracks: self.total_tracks,
+            total_artists: self.total_artists,
+            total_albums: self.total_albums,
+            total_downloads: self.total_downloads,
+            queued_downloads: self.queued_downloads,
+            active_downloads: self.active_downloads,
+            library_entries: self.library_entries,
+            playlists: self.playlists,
+            services_with_data: self.services_with_data,
+            snap_total_albums: self.snap_total_albums,
+            snap_total_artists: self.snap_total_artists,
+            snap_total_size_bytes: self.snap_total_size_bytes,
+            snap_tracks_with_lyrics,
+            snap_tracks_lossless,
+            snap_tracks_hires,
+        }
+    }
+}
+
+/// Slimmed snapshot counts SQL used by `get_dashboard_snapshot`.
+/// Uses two covering-index `EXISTS` probes joined by `OR` (no per-artist
+/// `UNION` temp B-tree) and omits the two unindexed `tracks.audio_quality`
+/// scans, which are folded into `metadata_stats_with_audio_quality`.
+/// Exposed for `EXPLAIN QUERY PLAN` regression tests.
+pub fn unified_library_counts_snapshot_sql() -> &'static str {
+    r#"
+SELECT ls.*,
+    (SELECT COUNT(*) FROM albums WHERE is_stub = 0 OR is_favorite = 1) as snap_total_albums,
+    (SELECT COUNT(*) FROM artists art
+     WHERE EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = art.id)
+        OR EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = art.id)
+        OR art.is_favorite = 1 OR art.favorite_at IS NOT NULL) as snap_total_artists,
+    (SELECT COALESCE(SUM(file_size_bytes), 0) FROM downloads) as snap_total_size_bytes
+FROM library_stats ls
+"#
+}
+
 /// LY08b (#411): la cobertura de letras del snapshot suma la unión de
 /// `lyrics_versions` y `lyrics`, no solo la tabla histórica.
 fn unified_library_counts_sql(lyrics_expr: &str) -> String {
@@ -72,11 +137,9 @@ fn unified_library_counts_sql(lyrics_expr: &str) -> String {
 SELECT ls.*,
     (SELECT COUNT(*) FROM albums WHERE is_stub = 0 OR is_favorite = 1) as snap_total_albums,
     (SELECT COUNT(*) FROM artists art
-     WHERE EXISTS (
-         SELECT 1 FROM track_artists ta WHERE ta.artist_id = art.id
-         UNION
-         SELECT 1 FROM album_artists aa WHERE aa.artist_id = art.id
-     ) OR art.is_favorite = 1 OR art.favorite_at IS NOT NULL) as snap_total_artists,
+     WHERE EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = art.id)
+        OR EXISTS (SELECT 1 FROM album_artists aa WHERE aa.artist_id = art.id)
+        OR art.is_favorite = 1 OR art.favorite_at IS NOT NULL) as snap_total_artists,
     (SELECT COALESCE(SUM(file_size_bytes), 0) FROM downloads) as snap_total_size_bytes,
     ({lyrics_expr}) as snap_tracks_with_lyrics,
     (SELECT COUNT(*) FROM tracks WHERE audio_quality = 'lossless') as snap_tracks_lossless,
@@ -86,16 +149,12 @@ FROM library_stats ls
     )
 }
 
-/// Lectura unificada reutilizando un conteo de letras ya calculado en una sola
-/// pasada (`get_dashboard_snapshot`), evitando volver a escanear `lyrics_versions`
-/// y `lyrics`.
-async fn read_unified_library_counts_with_lyrics(
+/// Slimmed library-counts read for `get_dashboard_snapshot` (runs concurrently
+/// with `fetch_unified_lyrics_stats` and `metadata_stats_with_audio_quality`).
+async fn read_unified_library_counts_snapshot(
     db: &crate::db::DbPool,
-    snap_tracks_with_lyrics: i64,
-) -> Result<UnifiedLibraryCounts, String> {
-    let sql = unified_library_counts_sql("?");
-    sqlx::query_as::<_, UnifiedLibraryCounts>(&sql)
-        .bind(snap_tracks_with_lyrics)
+) -> Result<SnapshotBaseLibraryCounts, String> {
+    sqlx::query_as::<_, SnapshotBaseLibraryCounts>(unified_library_counts_snapshot_sql())
         .fetch_one(db)
         .await
         .map_err(|e| format!("Unified dashboard counts error: {}", e))
@@ -220,15 +279,20 @@ pub async fn get_dashboard_snapshot(
 ) -> Result<DashboardSnapshotRead, String> {
     tracing::info!("get_dashboard_snapshot: {} days", days);
 
-    let lyrics_coverage =
-        crate::services::lyrics_versions::fetch_unified_lyrics_stats(&state.db).await?;
-    let counts =
-        read_unified_library_counts_with_lyrics(&state.db, lyrics_coverage.with_non_empty_content)
-            .await?;
+    let (lyrics_coverage, base_counts, metadata_with_quality) = tokio::try_join!(
+        crate::services::lyrics_versions::fetch_unified_lyrics_stats(&state.db),
+        read_unified_library_counts_snapshot(&state.db),
+        metadata_stats_with_audio_quality(&state.db),
+    )?;
+    let counts = base_counts.into_unified(
+        lyrics_coverage.with_non_empty_content,
+        metadata_with_quality.tracks_lossless,
+        metadata_with_quality.tracks_hires,
+    );
     let stats = counts.to_library_stats();
     let snapshot = upsert_library_snapshot(&state.db, &counts).await?;
     let snapshots = get_library_snapshots(state.clone(), days).await?;
-    let metadata = get_metadata_stats(state.clone()).await?;
+    let metadata = metadata_with_quality.metadata;
     let lyrics = LyricsStats {
         total_tracks: counts.total_tracks,
         with_lyrics: lyrics_coverage.with_lyrics,
