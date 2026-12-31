@@ -264,13 +264,76 @@ describe('useLogs Composable', () => {
     })
 
     const { exportLogHistory } = useLogs()
-    const ok = await exportLogHistory({ from: '2026-10-04', to: '2026-10-05', level: 'warn' })
+    const ok = await exportLogHistory({ from: '2026-10-04', to: '2026-10-05', level: 'warn', module: 'tidal' })
     expect(ok).toBe(true)
     expect(exported).toHaveLength(1)
     expect(exported[0].args?.destPath).toBe('/tmp/syncify-history.txt')
     expect(exported[0].args?.grantToken).toBe('grant-token-123')
     expect(exported[0].args?.level).toBe('warn')
+    expect(exported[0].args?.module).toBe('tidal')
     expect(exported[0].args?.from).toBe('2026-10-04')
+  })
+
+  it('forwards optional module filter to read_log_history and defaults to null when omitted', async () => {
+    const readArgs: Array<Record<string, unknown> | undefined> = []
+    mockInvoke((command, args) => {
+      if (command === 'read_log_history') {
+        readArgs.push(args)
+        return { entries: [], total: 0, offset: 0, limit: 500 }
+      }
+      return null
+    })
+
+    const { loadLogHistory } = useLogs()
+    await loadLogHistory({ module: 'tidal', level: 'warn', query: 'oauth' })
+    await loadLogHistory({ from: '2026-10-04' })
+
+    expect(readArgs).toHaveLength(2)
+    expect(readArgs[0]?.module).toBe('tidal')
+    expect(readArgs[0]?.level).toBe('warn')
+    expect(readArgs[0]?.query).toBe('oauth')
+    expect(readArgs[1]?.module).toBeNull()
+  })
+
+  it('exports in-memory log entries without invoking backend disk commands', () => {
+    const invoked: string[] = []
+    mockInvoke((command) => {
+      invoked.push(command)
+      return null
+    })
+
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:mock-url')
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const { exportMemoryLogs } = useLogs()
+    const ok = exportMemoryLogs(
+      [
+        {
+          id: 'mem-1',
+          time: '10:14:22',
+          level: 'success',
+          provider: 'Tidal',
+          category: 'Tidal',
+          message: 'Synced 248 liked tracks from Tidal API',
+          rawCategory: 'system',
+        },
+      ],
+      { level: 'success', module: 'tidal' },
+    )
+
+    expect(ok).toBe(true)
+    expect(invoked).toEqual([])
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith('blob:mock-url')
+
+    const emptyOk = exportMemoryLogs([], { level: 'success' })
+    expect(emptyOk).toBe(false)
+
+    createObjectURLSpy.mockRestore()
+    revokeObjectURLSpy.mockRestore()
+    clickSpy.mockRestore()
   })
 
   it('R15: returns false without invoking export_log_range when save dialog is cancelled', async () => {

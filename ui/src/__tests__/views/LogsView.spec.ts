@@ -505,5 +505,149 @@ describe('LogsView.vue', () => {
 
     wrapper.unmount()
   })
+
+  it('forwards selected module to read_log_history and export_log_range, renders removable chips, and resets pagination on filter changes', async () => {
+    const historyCalls: Array<Record<string, unknown> | undefined> = []
+    const exportCalls: Array<Record<string, unknown> | undefined> = []
+    mockInvoke((command, args) => {
+      if (command === 'get_enrichment_status') {
+        return { is_paused: false, pending_count: 0, completed_count: 1, failed_count: 0 }
+      }
+      if (command === 'get_system_logs') return []
+      if (command === 'read_log_history') {
+        historyCalls.push(args)
+        return {
+          entries: [
+            {
+              id: `hist-tidal-${args?.offset ?? 0}`,
+              timestamp: '2026-10-05T10:14:22Z',
+              level: 'info',
+              target: 'syncify_tauri::services::tidal',
+              module: 'Tidal',
+              message: 'Tidal history entry',
+              fields: null,
+            },
+          ],
+          total: 5,
+          offset: Number(args?.offset ?? 0),
+          limit: 500,
+        }
+      }
+      if (command === 'pick_save_file_path') {
+        return { path: '/tmp/tidal-history.txt', grantToken: 'grant-tidal' }
+      }
+      if (command === 'export_log_range') {
+        exportCalls.push(args)
+        return { path: '/tmp/tidal-history.txt', exportedCount: 5 }
+      }
+      return null
+    })
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    // Select Tidal module + date range inside Filters popover
+    await wrapper.get('[data-testid="filter-more"]').trigger('click')
+    await wrapper.get('[data-testid="log-module-filter"]').setValue('tidal')
+    await wrapper.get('input[aria-label="History from date"]').setValue('2026-10-01')
+    await wrapper.get('input[aria-label="History to date"]').setValue('2026-10-05')
+    await flushPromises()
+
+    // Active secondary filters are surfaced as removable chips
+    const moduleChip = wrapper.get('[data-testid="active-filter-chip-module"]')
+    const fromChip = wrapper.get('[data-testid="active-filter-chip-from"]')
+    const toChip = wrapper.get('[data-testid="active-filter-chip-to"]')
+    expect(moduleChip.text().includes('Module: Tidal')).toBe(true)
+    expect(fromChip.text().includes('From: 2026-10-01')).toBe(true)
+    expect(toChip.text().includes('To: 2026-10-05')).toBe(true)
+
+    // Load History passes module + date range and shows module-labeled pagination footer
+    await wrapper.get('button[title*="Load the log history"]').trigger('click')
+    await flushPromises()
+
+    expect(historyCalls).toHaveLength(1)
+    expect(historyCalls[0]?.module).toBe('tidal')
+    expect(historyCalls[0]?.from).toBe('2026-10-01')
+    expect(historyCalls[0]?.to).toBe('2026-10-05')
+    expect(historyCalls[0]?.offset).toBe(0)
+    const loadOlderBar = wrapper.get('[data-testid="logs-load-older-bar"]')
+    expect(loadOlderBar.text().includes('1 of 5 Tidal')).toBe(true)
+
+    // Export logs passes the active module filter to export_log_range
+    await wrapper.get('[data-testid="export-logs"]').trigger('click')
+    await flushPromises()
+    expect(exportCalls).toHaveLength(1)
+    expect(exportCalls[0]?.module).toBe('tidal')
+    expect(exportCalls[0]?.from).toBe('2026-10-01')
+    expect(exportCalls[0]?.to).toBe('2026-10-05')
+
+    // Changing any filter resets pagination state (bar disappears and next load starts at offset 0)
+    await fromChip.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="active-filter-chip-from"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="logs-load-older-bar"]').exists()).toBe(false)
+
+    await wrapper.get('button[title*="Load the log history"]').trigger('click')
+    await flushPromises()
+    expect(historyCalls).toHaveLength(2)
+    expect(historyCalls[1]?.offset).toBe(0)
+    expect(historyCalls[1]?.from).toBeNull()
+    expect(historyCalls[1]?.module).toBe('tidal')
+
+    // Removing module and to chips clears them and resets pagination
+    await moduleChip.trigger('click')
+    await toChip.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="active-filter-chip-module"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="active-filter-chip-to"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="logs-load-older-bar"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('shows inline Success scope notice with working Switch to All Levels and Export memory rows actions', async () => {
+    const createObjectURLSpy = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:success-rows')
+    const revokeObjectURLSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const { addLog } = useLogs()
+    addLog({
+      id: 'succ-1',
+      time: '10:14:22',
+      level: 'success',
+      provider: 'Tidal',
+      category: 'Tidal',
+      message: 'Synced 248 liked tracks from Tidal API',
+      rawCategory: 'system',
+    })
+    flushPendingLogs()
+
+    const wrapper = mount(LogsView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="logs-success-scope-notice"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="log-level-success"]').trigger('click')
+    await flushPromises()
+
+    const notice = wrapper.get('[data-testid="logs-success-scope-notice"]')
+    expect(notice.attributes('role')).toBe('status')
+
+    // Export memory rows triggers client-side text download
+    await wrapper.get('[data-testid="success-notice-export-memory"]').trigger('click')
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(1)
+    expect(clickSpy).toHaveBeenCalledTimes(1)
+
+    // Switch to All Levels clears the Success filter and hides the notice
+    await wrapper.get('[data-testid="success-notice-switch-all"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="log-level-all"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-testid="logs-success-scope-notice"]').exists()).toBe(false)
+
+    createObjectURLSpy.mockRestore()
+    revokeObjectURLSpy.mockRestore()
+    clickSpy.mockRestore()
+    wrapper.unmount()
+  })
 })
 

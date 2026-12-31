@@ -155,6 +155,42 @@
         :more-count="activeMoreFilters"
         @clear-more="clearMoreFilters"
       >
+        <template #controls>
+          <button
+            v-if="activeModuleLabel"
+            type="button"
+            data-testid="active-filter-chip-module"
+            class="logs-active-chip"
+            :class="activeModuleChipClass"
+            :aria-label="`Remove Module: ${activeModuleLabel} filter`"
+            @click="filterProvider = 'all'"
+          >
+            <span>Module: {{ activeModuleLabel }}</span>
+            <AppIcon :name="ICONS.nav.close" size="xs" />
+          </button>
+          <button
+            v-if="historyFrom"
+            type="button"
+            data-testid="active-filter-chip-from"
+            class="logs-active-chip logs-active-chip--neutral"
+            :aria-label="`Remove History from ${historyFrom} filter`"
+            @click="historyFrom = ''"
+          >
+            <span>From: {{ historyFrom }}</span>
+            <AppIcon :name="ICONS.nav.close" size="xs" />
+          </button>
+          <button
+            v-if="historyTo"
+            type="button"
+            data-testid="active-filter-chip-to"
+            class="logs-active-chip logs-active-chip--neutral"
+            :aria-label="`Remove History to ${historyTo} filter`"
+            @click="historyTo = ''"
+          >
+            <span>To: {{ historyTo }}</span>
+            <AppIcon :name="ICONS.nav.close" size="xs" />
+          </button>
+        </template>
         <template #more>
           <label>
             <span>Module</span>
@@ -165,23 +201,13 @@
               class="filter-field"
             >
               <option value="all">All Modules</option>
-              <option value="spotify">Spotify</option>
-              <option value="qobuz">Qobuz</option>
-              <option value="tidal">Tidal</option>
-              <option value="deezer">Deezer</option>
-              <option value="apple">Apple Music</option>
-              <option value="soundcloud">SoundCloud</option>
-              <option value="musicbrainz">MusicBrainz</option>
-              <option value="lastfm">Last.fm</option>
-              <option value="downloads">Downloads</option>
-              <option value="lyrics">Lyrics</option>
-              <option value="enrichment">Enrichment</option>
-              <option value="worker">Worker</option>
-              <option value="database">Database</option>
-              <option value="filesystem">Filesystem</option>
-              <option value="security">Security</option>
-              <option value="library">Library</option>
-              <option value="system">System</option>
+              <option
+                v-for="mod in MODULE_OPTIONS"
+                :key="mod.value"
+                :value="mod.value"
+              >
+                {{ mod.label }}
+              </option>
             </select>
           </label>
           <!-- R15: history date range (read back from the rotating files on disk) -->
@@ -212,6 +238,37 @@
       retry-testid="logs-refresh-retry"
       @retry="reloadLogs"
     />
+    <div
+      v-if="filterLevel === 'success'"
+      role="status"
+      data-testid="logs-success-scope-notice"
+      class="logs-scope-notice"
+    >
+      <div class="flex items-center gap-2 min-w-0 text-xs text-ink">
+        <AppIcon :name="ICONS.status.info" size="sm" class="text-warn shrink-0" />
+        <span class="truncate">Success entries live in memory only. Disk history and .txt exports ignore the Success filter.</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          data-testid="success-notice-switch-all"
+          class="logs-scope-notice__action"
+          @click="filterLevel = 'all'"
+        >
+          Switch to All Levels
+        </button>
+        <button
+          type="button"
+          data-testid="success-notice-export-memory"
+          class="logs-scope-notice__action"
+          :disabled="filteredLogs.length === 0"
+          :title="filteredLogs.length === 0 ? 'No in-memory Success entries to export' : 'Export current in-memory Success rows to a .txt file'"
+          @click="handleExportMemoryRows"
+        >
+          Export memory rows
+        </button>
+      </div>
+    </div>
     <ScrollRegion
       :ref="setLogContainerRef"
       label="System logs"
@@ -335,7 +392,7 @@
         class="flex items-center justify-between gap-3 border-t border-line bg-surface px-4 py-3 font-sans"
       >
         <span class="text-xs text-ink-2 tabular-nums">
-          Loaded {{ historyShownCount }} of {{ historyTotal }} history entries from disk
+          Loaded {{ historyShownCount }} of {{ historyTotal }}{{ activeModuleLabel ? ` ${activeModuleLabel}` : '' }} history entries from disk
         </span>
         <button
           type="button"
@@ -384,6 +441,40 @@ const isLoadingLogs = ref(true)
 const searchQuery = ref('')
 const filterLevel = ref<string>('all')
 const filterProvider = ref<string>('all')
+
+const MODULE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'spotify', label: 'Spotify' },
+  { value: 'qobuz', label: 'Qobuz' },
+  { value: 'tidal', label: 'Tidal' },
+  { value: 'deezer', label: 'Deezer' },
+  { value: 'apple', label: 'Apple Music' },
+  { value: 'soundcloud', label: 'SoundCloud' },
+  { value: 'musicbrainz', label: 'MusicBrainz' },
+  { value: 'lastfm', label: 'Last.fm' },
+  { value: 'downloads', label: 'Downloads' },
+  { value: 'lyrics', label: 'Lyrics' },
+  { value: 'enrichment', label: 'Enrichment' },
+  { value: 'worker', label: 'Worker' },
+  { value: 'database', label: 'Database' },
+  { value: 'filesystem', label: 'Filesystem' },
+  { value: 'security', label: 'Security' },
+  { value: 'library', label: 'Library' },
+  { value: 'system', label: 'System' },
+]
+
+const activeModuleLabel = computed(() => {
+  if (filterProvider.value === 'all') return ''
+  return MODULE_OPTIONS.find(m => m.value === filterProvider.value)?.label ?? filterProvider.value
+})
+
+const activeModuleChipClass = computed(() => {
+  if (!activeModuleLabel.value) return 'logs-active-chip--neutral'
+  const badgeClass = getProviderBadgeClass(activeModuleLabel.value)
+  if (badgeClass.includes('border-line')) {
+    return 'logs-active-chip--neutral'
+  }
+  return badgeClass
+})
 
 // Niveles como píldoras del estándar de filtros; el recuento es del búfer en
 // memoria. SUCCESS solo vive en memoria: Load History / Export no lo filtran.
@@ -505,10 +596,12 @@ const {
   loadError,
   clearLogs,
   copyLogs,
+  exportMemoryLogs,
   loadLogHistory,
   exportLogHistory,
   getLevelBadgeClass,
   getProviderBadgeClass,
+  normalizeProviderName,
   fetchLogs
 } = useLogs()
 
@@ -553,9 +646,17 @@ function currentHistoryFilters() {
     // ERROR/WARN/INFO/DEBUG/TRACE to disk), so it is never forwarded to the
     // on-disk history: read_log_history would always match 0 entries.
     level: filterLevel.value !== 'all' && filterLevel.value !== 'success' ? filterLevel.value : undefined,
+    module: filterProvider.value !== 'all' ? filterProvider.value : undefined,
     query: searchQuery.value.trim() || undefined,
   }
 }
+
+watch([filterProvider, filterLevel, searchQuery, historyFrom, historyTo], () => {
+  historyOffset.value = 0
+  historyTotal.value = 0
+  historyShownCount.value = 0
+  historyHasMore.value = false
+})
 
 /** Loads a page of the on-disk log history (reset = first page). */
 async function loadHistoryPage(reset: boolean) {
@@ -596,10 +697,16 @@ const filteredLogs = computed(() => {
     // Provider / Module filter
     if (filterProvider.value !== 'all') {
       const p = filterProvider.value.toLowerCase()
+      const normalizedFilter = normalizeProviderName(filterProvider.value).toLowerCase()
       const logProv = (log.provider || '').toLowerCase()
       const logCat = (log.category || '').toLowerCase()
       const logRaw = (log.rawCategory || '').toLowerCase()
-      const matches = logProv.includes(p) || logCat.includes(p) || logRaw.includes(p)
+      const matches =
+        logProv.includes(p)
+        || logProv.includes(normalizedFilter)
+        || logCat.includes(p)
+        || logCat.includes(normalizedFilter)
+        || logRaw.includes(p)
       if (!matches) return false
     }
 
@@ -689,6 +796,13 @@ async function handleCopy() {
 
 async function handleExport() {
   await exportHistory()
+}
+
+function handleExportMemoryRows() {
+  exportMemoryLogs(filteredLogs.value, {
+    level: filterLevel.value !== 'all' ? filterLevel.value : undefined,
+    module: filterProvider.value !== 'all' ? filterProvider.value : undefined,
+  })
 }
 
 const exportOptions = computed<SplitActionOption[]>(() => [
@@ -839,5 +953,68 @@ async function exportReport(): Promise<void> {
 }
 .logs-menu-item--danger:hover {
   background: color-mix(in srgb, var(--error) 12%, transparent);
+}
+.logs-active-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--target-min);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+.logs-active-chip--neutral {
+  background: var(--surface-2);
+  border: 1px solid var(--border-control);
+  color: var(--text-1);
+}
+.logs-active-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+.logs-active-chip:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
+  box-shadow: var(--focus-ring);
+}
+.logs-scope-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  flex-shrink: 0;
+}
+.logs-scope-notice__action {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--warn);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-fast) var(--motion-ease);
+}
+.logs-scope-notice__action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--warn) 15%, transparent);
+}
+.logs-scope-notice__action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.logs-scope-notice__action:focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
+  box-shadow: var(--focus-ring);
 }
 </style>
