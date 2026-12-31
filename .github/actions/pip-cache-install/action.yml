@@ -1,0 +1,53 @@
+name: Pip cache and install
+description: Restore the pip-v2 cache, run a caller-supplied Python install command, and save the cache only on refs/heads/main on a cache miss.
+
+inputs:
+  key:
+    description: Exact pip-v2 cache key to restore and save.
+    required: true
+  restore-keys:
+    description: Newline-separated fallback restore keys for pip-v2 cache lookup.
+    required: true
+  install-command:
+    description: Shell command(s) to install Python dependencies.
+    required: true
+  shell:
+    description: Shell to run install-command with ('bash' or 'powershell').
+    required: false
+    default: bash
+
+runs:
+  using: composite
+  steps:
+    - id: pip-cache
+      name: Restaurar caché de pip
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # En Windows equivale a %LOCALAPPDATA%\pip\Cache (actions/cache expande ~ vía os.homedir()).
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
+
+    - name: Validar shell soportado
+      if: inputs.shell != 'bash' && inputs.shell != 'powershell'
+      shell: bash
+      run: |
+        echo "::error::Shell no soportado en pip-cache-install: '${{ inputs.shell }}' (usa 'bash' o 'powershell')."
+        exit 1
+
+    - name: Instalar dependencias Python (bash)
+      if: inputs.shell == 'bash'
+      shell: bash
+      run: ${{ inputs.install-command }}
+
+    - name: Instalar dependencias Python (powershell)
+      if: inputs.shell == 'powershell'
+      shell: powershell
+      run: ${{ inputs.install-command }}
+
+    - name: Guardar caché de pip (solo main)
+      if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
+        key: ${{ inputs.key }}

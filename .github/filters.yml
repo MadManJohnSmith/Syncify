@@ -25,6 +25,7 @@ python:
   - 'ruff.toml'
   - '.github/filters.yml'
   - '.github/workflows/ci.yml'
+  - '.github/actions/pip-cache-install/action.yml'
 
 docs:
   - 'docs/**'
@@ -38,6 +39,8 @@ docs:
   - '.github/filters.yml'
   - '.github/workflows/ci.yml'
   - '.github/workflows/docs-check.yml'
+  - '.github/workflows/_docs-gate.yml'
+  - '.github/actions/pip-cache-install/action.yml'
 
 app:
   - 'src-tauri/**'
@@ -57,3 +60,4 @@ app:
   - 'scripts/install_native_deps.sh'
   - '.github/filters.yml'
   - '.github/workflows/e2e.yml'
+  - '.github/actions/pip-cache-install/action.yml'

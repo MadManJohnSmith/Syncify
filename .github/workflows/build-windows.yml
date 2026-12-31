@@ -129,30 +129,18 @@ jobs:
       # yaml y musicbrainzngs frente a los 6 que se verificaban antes).
       # Produce python/, el árbol que consume el overlay de Tauri
       # (../python/**) y los pasos de packaging de abajo.
-      - id: pip-cache
-        name: Restaurar caché de pip
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Preparar entorno Python embebido autónomo con caché pip
+        uses: ./.github/actions/pip-cache-install
         with:
-          # Equivale a %LOCALAPPDATA%\pip\Cache (actions/cache expande ~ vía os.homedir()).
-          path: '~\AppData\Local\pip\Cache'
           key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
           restore-keys: |
             pip-v2-${{ runner.os }}-py3.11-
-
-      - name: Preparar entorno Python embebido autónomo
-        shell: powershell
-        run: |
-          python scripts/dependency_manager.py install-runtime
-          if ($LASTEXITCODE -ne 0) { throw "install-runtime fallo con codigo $LASTEXITCODE" }
-          Write-Host ">>> Runtime Python listo en python/:"
-          Get-ChildItem -Path "python" | Select-Object -First 12
-
-      - name: Guardar caché de pip (solo main)
-        if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: '~\AppData\Local\pip\Cache'
-          key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+          shell: powershell
+          install-command: |
+            python scripts/dependency_manager.py install-runtime
+            if ($LASTEXITCODE -ne 0) { throw "install-runtime fallo con codigo $LASTEXITCODE" }
+            Write-Host ">>> Runtime Python listo en python/:"
+            Get-ChildItem -Path "python" | Select-Object -First 12
 
       - name: Instalar dependencias de UI
         working-directory: ui

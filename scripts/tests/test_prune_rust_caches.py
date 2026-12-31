@@ -19,6 +19,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+PIP_CACHE_ACTION_PATH = REPO_ROOT / ".github" / "actions" / "pip-cache-install" / "action.yml"
 PRUNE_SCRIPT_PATH = REPO_ROOT / "scripts" / "ci" / "prune_rust_caches.py"
 
 _SHA40_RE = re.compile(r"@[0-9a-f]{40}$")
@@ -490,17 +491,86 @@ class WorkflowCacheConsolidationContractTests(unittest.TestCase):
             )
 
     def test_all_pip_caches_use_explicit_restore_and_main_only_save(self) -> None:
+        # 1. Validate the single local composite action owns pip-v2 restore + main-only save.
+        self.assertTrue(
+            PIP_CACHE_ACTION_PATH.is_file(),
+            f"Missing composite action: {PIP_CACHE_ACTION_PATH}",
+        )
+        action = yaml.safe_load(PIP_CACHE_ACTION_PATH.read_text(encoding="utf-8"))
+        runs = action.get("runs") or {}
+        self.assertEqual(runs.get("using"), "composite")
+        action_steps = runs.get("steps") or []
+
+        restore_steps = [
+            (idx, s)
+            for idx, s in enumerate(action_steps)
+            if isinstance(s, dict)
+            and str(s.get("uses") or "").startswith("actions/cache/restore@")
+        ]
+        save_steps = [
+            (idx, s)
+            for idx, s in enumerate(action_steps)
+            if isinstance(s, dict)
+            and str(s.get("uses") or "").startswith("actions/cache/save@")
+        ]
+        self.assertEqual(len(restore_steps), 1, "pip-cache-install action missing restore step")
+        self.assertEqual(len(save_steps), 1, "pip-cache-install action missing save step")
+
+        restore_idx, restore_step = restore_steps[0]
+        save_idx, save_step = save_steps[0]
+        self.assertLess(restore_idx, save_idx)
+        self.assertEqual(restore_step.get("id"), "pip-cache")
+        self.assertRegex(str(restore_step.get("uses") or "").strip(), _SHA40_RE)
+        self.assertRegex(str(save_step.get("uses") or "").strip(), _SHA40_RE)
+
+        restore_with = restore_step.get("with") or {}
+        save_with = save_step.get("with") or {}
+        self.assertEqual(restore_with.get("key"), save_with.get("key"))
+        self.assertEqual(restore_with.get("path"), save_with.get("path"))
+        self.assertIn("~/.cache/pip", str(restore_with.get("path") or ""))
+        self.assertIn("~\\AppData\\Local\\pip\\Cache", str(restore_with.get("path") or ""))
+        self.assertTrue(restore_with.get("restore-keys"))
+
+        save_if = str(save_step.get("if") or "")
+        self.assertIn("github.ref == 'refs/heads/main'", save_if)
+        self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", save_if)
+
+        # 2. Ensure no workflow file inlines pip-v2 restore or save steps.
+        for wf_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+            wf = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+            for job_id, job in (wf.get("jobs") or {}).items():
+                if not isinstance(job, dict):
+                    continue
+                for step in job.get("steps") or []:
+                    if not isinstance(step, dict):
+                        continue
+                    uses = str(step.get("uses") or "")
+                    key = str((step.get("with") or {}).get("key") or "")
+                    if uses.startswith(("actions/cache/restore@", "actions/cache/save@")):
+                        self.assertFalse(
+                            key.startswith("pip-v2-"),
+                            f"{wf_path.name}:{job_id} must not inline pip-v2 cache step ({uses})",
+                        )
+
+        # 3. Verify ci.yml:docs and docs-check.yml:docs delegate to _docs-gate.yml.
+        for caller_wf in ("ci.yml", "docs-check.yml"):
+            with self.subTest(reusable_caller=caller_wf):
+                wf = _load_workflow(caller_wf)
+                docs_job = (wf.get("jobs") or {}).get("docs") or {}
+                self.assertEqual(docs_job.get("uses"), "./.github/workflows/_docs-gate.yml")
+                self.assertNotIn("steps", docs_job)
+
+        # 4. Verify all 6 pip-installing jobs use ./.github/actions/pip-cache-install without setup-python cache.
         targets = [
-            ("ci.yml", "python", ("scripts/requirements.txt",)),
-            ("ci.yml", "docs", ("scripts/requirements.txt",)),
-            ("e2e.yml", "linux", ("scripts/requirements.txt", "scripts/e2e/requirements.in")),
-            ("e2e.yml", "windows", ("scripts/requirements.txt",)),
-            ("build-linux.yml", "build-linux", ("scripts/requirements.txt",)),
-            ("build-windows.yml", "build-windows", ("scripts/requirements.txt",)),
-            ("docs-check.yml", "docs", ("scripts/requirements.txt",)),
+            ("ci.yml", "python", ("scripts/requirements.txt",), "pip-v2-"),
+            ("_docs-gate.yml", "docs", ("scripts/requirements.txt",), "pip-v2-"),
+            ("e2e.yml", "linux", ("scripts/requirements.txt", "scripts/e2e/requirements.in"), "pip-v2-e2e-"),
+            ("e2e.yml", "windows", ("scripts/requirements.txt",), "pip-v2-"),
+            ("build-linux.yml", "build-linux", ("scripts/requirements.txt",), "pip-v2-"),
+            ("build-windows.yml", "build-windows", ("scripts/requirements.txt",), "pip-v2-"),
         ]
 
-        for wf_name, job_id, req_files in targets:
+        for wf_name, job_id, req_files, key_prefix in targets:
             with self.subTest(workflow=wf_name, job=job_id):
                 wf = _load_workflow(wf_name)
                 steps = ((wf.get("jobs") or {}).get(job_id) or {}).get("steps") or []
@@ -519,42 +589,29 @@ class WorkflowCacheConsolidationContractTests(unittest.TestCase):
                     f"{wf_name}:{job_id} must not use unguarded setup-python cache: pip",
                 )
 
-                restore_steps = [
-                    (idx, s)
-                    for idx, s in enumerate(steps)
+                composite_steps = [
+                    s
+                    for s in steps
                     if isinstance(s, dict)
-                    and str(s.get("uses") or "").startswith("actions/cache/restore@")
-                    and str((s.get("with") or {}).get("key") or "").startswith("pip-v2-")
+                    and str(s.get("uses") or "").strip() == "./.github/actions/pip-cache-install"
                 ]
-                save_steps = [
-                    (idx, s)
-                    for idx, s in enumerate(steps)
-                    if isinstance(s, dict)
-                    and str(s.get("uses") or "").startswith("actions/cache/save@")
-                    and str((s.get("with") or {}).get("key") or "").startswith("pip-v2-")
-                ]
-                self.assertEqual(len(restore_steps), 1, f"{wf_name}:{job_id} missing pip restore")
-                self.assertEqual(len(save_steps), 1, f"{wf_name}:{job_id} missing pip save")
-
-                restore_idx, restore_step = restore_steps[0]
-                save_idx, save_step = save_steps[0]
-                self.assertLess(restore_idx, save_idx)
-                self.assertEqual(restore_step.get("id"), "pip-cache")
-
-                self.assertRegex(str(restore_step.get("uses") or "").strip(), _SHA40_RE)
-                self.assertRegex(str(save_step.get("uses") or "").strip(), _SHA40_RE)
-
-                restore_with = restore_step.get("with") or {}
-                save_with = save_step.get("with") or {}
-                self.assertEqual(restore_with.get("key"), save_with.get("key"))
-                self.assertEqual(restore_with.get("path"), save_with.get("path"))
-                self.assertTrue(restore_with.get("restore-keys"))
+                self.assertEqual(
+                    len(composite_steps),
+                    1,
+                    f"{wf_name}:{job_id} must invoke ./.github/actions/pip-cache-install once",
+                )
+                step_with = composite_steps[0].get("with") or {}
+                key = str(step_with.get("key") or "")
+                self.assertTrue(
+                    key.startswith(key_prefix),
+                    f"{wf_name}:{job_id} key {key!r} must start with {key_prefix!r}",
+                )
+                self.assertTrue(step_with.get("restore-keys"))
+                self.assertTrue(str(step_with.get("install-command") or "").strip())
                 for req in req_files:
-                    self.assertIn(req, str(restore_with.get("key") or ""))
-
-                save_if = str(save_step.get("if") or "")
-                self.assertIn("github.ref == 'refs/heads/main'", save_if)
-                self.assertIn("steps.pip-cache.outputs.cache-hit != 'true'", save_if)
+                    self.assertIn(req, key)
+                if wf_name == "build-windows.yml":
+                    self.assertEqual(step_with.get("shell"), "powershell")
 
     def test_mutants_reuses_ci_apt_cache_and_e2e_build_remain_separate(self) -> None:
         ci_wf = _load_workflow("ci.yml")

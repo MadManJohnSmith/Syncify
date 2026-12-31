@@ -29,6 +29,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DOCS_CHECK_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "docs-check.yml"
+DOCS_GATE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "_docs-gate.yml"
 
 SILENT_WRITE_RATCHET_MODULE = "scripts/tests/test_silent_write_ratchet.py"
 RATCHET_MODULES = (
@@ -177,12 +178,65 @@ def _is_unfiltered_scripts_tests_discovery(run_cmd: str) -> bool:
     return False
 
 
+def _resolve_local_reusable_jobs(job: dict) -> tuple[dict, list[dict]] | None:
+    """If `job` calls a local reusable workflow (`uses: ./.github/workflows/...`), return `(with, callee_jobs)`."""
+    uses = str(job.get("uses") or "").strip()
+    if not uses.startswith("./.github/workflows/"):
+        return None
+    wf_path = REPO_ROOT / uses.removeprefix("./")
+    if not wf_path.is_file():
+        return None
+    wf = yaml.safe_load(wf_path.read_text(encoding="utf-8")) or {}
+    callee_jobs = [
+        callee
+        for callee in (wf.get("jobs") or {}).values()
+        if isinstance(callee, dict)
+    ]
+    caller_with = job.get("with") if isinstance(job.get("with"), dict) else {}
+    return caller_with, callee_jobs
+
+
+def _step_runs_for_reusable_gate(step: dict) -> bool:
+    cond = str(step.get("if") or "").strip()
+    if not cond:
+        return True
+    if _step_is_disabled(step):
+        return False
+    if "!inputs.should_run" in cond or "inputs.changed_result != 'success'" in cond:
+        return False
+    return "inputs.changed_result == 'success'" in cond and "inputs.should_run" in cond
+
+
 def _job_executes_all_ratchets(job: dict, area: str) -> bool:
     """Return True if `job` runs all three ratchet modules when `area` is active."""
+    reusable = _resolve_local_reusable_jobs(job)
+    if reusable is not None:
+        caller_with, callee_jobs = reusable
+        should_run = str(caller_with.get("should_run") or "")
+        changed_result = str(caller_with.get("changed_result") or "")
+        area_gated = (
+            "needs.changed.result == 'success'" in should_run
+            and f"contains(fromJSON(needs.changed.outputs.areas || '[]'), '{area}')" in should_run
+            and f"!contains(fromJSON(needs.changed.outputs.areas || '[]'), '{area}')" not in should_run
+            and "needs.changed.result" in changed_result
+        )
+        if not area_gated:
+            return False
+        candidate_steps = [
+            step
+            for callee in callee_jobs
+            for step in (callee.get("steps") or [])
+            if isinstance(step, dict) and _step_runs_for_reusable_gate(step)
+        ]
+    else:
+        candidate_steps = [
+            step
+            for step in (job.get("steps") or [])
+            if isinstance(step, dict) and _step_runs_for_area(step, area)
+        ]
+
     covered: set[str] = set()
-    for step in job.get("steps") or []:
-        if not isinstance(step, dict) or not _step_runs_for_area(step, area):
-            continue
+    for step in candidate_steps:
         run_cmd = str(step.get("run") or "")
         for raw_line in run_cmd.splitlines():
             line = raw_line.strip()
@@ -222,12 +276,33 @@ def _step_is_disabled(step: dict) -> bool:
     return cond in ("false", "${{ false }}")
 
 
+def _unconditional_steps_for_job(job: dict) -> list[tuple[dict, dict]]:
+    """Return `(job_env, step)` pairs that run unconditionally (resolving local reusable workflows)."""
+    reusable = _resolve_local_reusable_jobs(job)
+    if reusable is not None:
+        caller_with, callee_jobs = reusable
+        if caller_with.get("should_run") is False or str(caller_with.get("should_run") or "").strip().lower() == "false":
+            return []
+        result_pairs: list[tuple[dict, dict]] = []
+        for callee in callee_jobs:
+            callee_env = callee.get("env") if isinstance(callee.get("env"), dict) else {}
+            for step in callee.get("steps") or []:
+                if isinstance(step, dict) and _step_runs_for_reusable_gate(step):
+                    result_pairs.append((callee_env, step))
+        return result_pairs
+
+    job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
+    return [
+        (job_env, step)
+        for step in (job.get("steps") or [])
+        if isinstance(step, dict) and not _step_is_disabled(step)
+    ]
+
+
 def _job_executes_unittest_module(job: dict, module: str) -> bool:
     """Return True if an unconditional job runs `module` via `python -m unittest`."""
     module_name = Path(module).name
-    for step in job.get("steps") or []:
-        if not isinstance(step, dict) or _step_is_disabled(step):
-            continue
+    for _job_env, step in _unconditional_steps_for_job(job):
         run_cmd = str(step.get("run") or "")
         for raw_line in run_cmd.splitlines():
             line = raw_line.strip()
@@ -249,10 +324,7 @@ def _job_executes_unittest_module(job: dict, module: str) -> bool:
 
 def _job_executes_audio_freeze_check(job: dict) -> bool:
     """Return True if an unconditional job runs `identity_audio_bench freeze --check`."""
-    job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
-    for step in job.get("steps") or []:
-        if not isinstance(step, dict) or _step_is_disabled(step):
-            continue
+    for job_env, step in _unconditional_steps_for_job(job):
         step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
         env_has_tools = "tools" in str(step_env.get("PYTHONPATH") or job_env.get("PYTHONPATH") or "").split(":")
         run_cmd = str(step.get("run") or "")
@@ -388,13 +460,24 @@ class CiRatchetWiringTests(unittest.TestCase):
         self.assertFalse(_job_runs_unfiltered_discovery(ratchet_only_job, "python"))
 
     def test_docs_check_workflow_executes_d06_ratchet_and_audio_freeze(self) -> None:
+        self.assertTrue(
+            DOCS_GATE_WORKFLOW_PATH.is_file(),
+            f"Missing reusable docs gate workflow: {DOCS_GATE_WORKFLOW_PATH}",
+        )
         docs_job = self.docs_check_jobs.get("docs")
         self.assertIsInstance(docs_job, dict, "docs-check.yml must define a `docs` job")
-        self.assertTrue(
-            _job_executes_unittest_module(docs_job, SILENT_WRITE_RATCHET_MODULE),
-            "The `docs` job in .github/workflows/docs-check.yml must run "
-            f"{SILENT_WRITE_RATCHET_MODULE} via `python -m unittest`.",
+        self.assertEqual(
+            docs_job.get("uses"),
+            "./.github/workflows/_docs-gate.yml",
+            "docs-check.yml `docs` job must delegate to ./.github/workflows/_docs-gate.yml",
         )
+        for module in RATCHET_MODULES:
+            with self.subTest(module=module):
+                self.assertTrue(
+                    _job_executes_unittest_module(docs_job, module),
+                    "The `docs` job in .github/workflows/docs-check.yml must run "
+                    f"{module} via `python -m unittest` (via _docs-gate.yml).",
+                )
         self.assertTrue(
             _job_executes_audio_freeze_check(docs_job),
             "The `docs` job in .github/workflows/docs-check.yml must run "
