@@ -418,7 +418,7 @@
  * It is now a modal layer opened from the navbar button and the `Ctrl+F`
  * shortcut, so it is the only possible entry point.
  */
-import { isAccountBlocked } from '@/utils/serviceConnection'
+import { heldAccountNotice, isAccountBlocked, isAccountChecking } from '@/utils/serviceConnection'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { queryLibraryAlbums, queryLibraryArtists, searchTracks } from '@/api/library'
@@ -825,6 +825,10 @@ function downloadBlockedReason(provider: CatalogProviderSearch): string | null {
   if (!account) return null
   if (isAccountBlocked(account)) {
     return `${provider.provider} blocked this account. Contact ${provider.provider} support.`
+  }
+  if (isAccountChecking(account)) {
+    const notice = heldAccountNotice(account, provider.provider)
+    return notice ? `${notice.title}. ${notice.detail}` : `Checking your ${provider.provider} account. Syncify could not check it yet and will retry on its own.`
   }
   if (account.credentials_invalid) {
     return `${provider.provider} account needs to be reconnected before downloading.`

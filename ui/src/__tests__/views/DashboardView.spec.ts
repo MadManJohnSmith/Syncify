@@ -964,6 +964,46 @@ describe('DashboardView.vue — providers', () => {
     expect(alert.find('p').text()).toBe('Could not load providers: locked')
     expect(wrapper.find('[data-testid="dashboard-error"]').exists()).toBe(false)
   })
+
+  it('distinguishes checking, blocked, and reconnect accounts in KPI summary and provider rows', async () => {
+    mockInvoke(providersHandler({
+      get_service_statuses: [
+        { name: 'qobuz', connected: true, credentials_invalid: true, invalid_reason: 'check_pending', last_synced: null },
+        { name: 'tidal', connected: true, credentials_invalid: true, invalid_reason: 'account_blocked', last_synced: null },
+        { name: 'spotify', connected: true, credentials_invalid: true, invalid_reason: null, last_synced: null },
+      ],
+      get_accounts: [
+        { id: 1, service_id: 1, service_name: 'qobuz', display_name: 'Qobuz User', email: null, is_active: true, state: 'enabled', credentials_invalid: true, invalid_reason: 'check_pending' },
+        { id: 2, service_id: 3, service_name: 'tidal', display_name: 'Tidal User', email: null, is_active: true, state: 'enabled', credentials_invalid: true, invalid_reason: 'account_blocked' },
+        { id: 3, service_id: 2, service_name: 'spotify', display_name: 'Spotify User', email: null, is_active: true, state: 'enabled', credentials_invalid: true, invalid_reason: null },
+      ],
+    }))
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+
+    const kpiSummary = wrapper.get('[data-testid="kpi-providers-summary"]')
+    expect(kpiSummary.text()).toBe('1 blocked · 1 need sign-in · 1 checking')
+    expect(kpiSummary.classes().includes('text-error')).toBe(true)
+
+    const groups = wrapper.findAll('[data-testid="provider-group"]')
+    const byName = new Map(groups.map(g => [g.get('[data-testid="provider-name"]').text(), g]))
+
+    const qobuz = byName.get('Qobuz')!
+    expect(qobuz.get('[data-testid="provider-status"] .status-indicator__label').text()).toBe('Checking account')
+    expect(qobuz.get('[data-testid="provider-status"] .app-icon').text()).toBe('hourglass_top')
+    expect(rowParts(qobuz.get('[data-testid="provider-account"]'))).toEqual(['Checking account', 'Qobuz User', '· Checking', '120'])
+
+    const tidal = byName.get('Tidal')!
+    expect(tidal.get('[data-testid="provider-status"] .status-indicator__label').text()).toBe('Account blocked')
+    expect(tidal.get('[data-testid="provider-status"] .app-icon').text()).toBe('block')
+    expect(rowParts(tidal.get('[data-testid="provider-account"]'))).toEqual(['Account blocked', 'Tidal User', '· Blocked', '0'])
+
+    const spotify = byName.get('Spotify')!
+    expect(spotify.get('[data-testid="provider-status"] .status-indicator__label').text()).toBe('Needs attention')
+    expect(rowParts(spotify.get('[data-testid="provider-account"]'))).toEqual(['Needs attention', 'Spotify User', '· Needs sign-in', '40'])
+
+    wrapper.unmount()
+  })
 })
 
 

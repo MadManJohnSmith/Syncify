@@ -88,7 +88,12 @@
                      <div class="flex min-w-0 items-center gap-2">
                        <span class="truncate font-medium text-ink">{{ formatAccountLabel(acct) }}</span>
                        <span v-if="acct.is_active" class="shrink-0 px-2 py-0.5 rounded-full bg-ok/10 text-ok text-[10px] font-semibold uppercase tracking-wide">Active</span>
-                       <span v-else-if="acct.credentials_invalid" class="shrink-0 px-2 py-0.5 rounded-full bg-error/10 text-error text-[10px] font-semibold uppercase tracking-wide">{{ isAccountBlocked(acct) ? 'Blocked' : isAccountChecking(acct) ? 'Checking' : 'Reauth' }}</span>
+                       <span
+                         v-if="acct.credentials_invalid"
+                         class="shrink-0 px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide"
+                         :class="accountDescriptor(acct).tone === 'warn' ? 'bg-warn/10 text-warn' : 'bg-error/10 text-error'"
+                         :data-testid="`settings-account-status-pill-${acct.id}`"
+                       >{{ accountDescriptor(acct).pillLabel }}</span>
                      </div>
                      <div v-if="accountRowEmail(acct)" class="truncate text-ink-2">{{ accountRowEmail(acct) }}</div>
                      <!-- Masked stored-credential state (kind + booleans from the
@@ -103,7 +108,11 @@
                      </div>
                      <!-- LAST_AUTH_ERROR is never rendered here: raw provider strings can
                           carry credentials/cookies, so only the classification is shown. -->
-                     <div v-if="acct.credentials_invalid" class="text-error">{{ isAccountBlocked(acct) ? 'Account blocked. Contact the provider\'s support.' : isAccountChecking(acct) ? 'Checking account' : 'Reconnect required' }}</div>
+                     <div
+                       v-if="acct.credentials_invalid"
+                       :class="accountDescriptor(acct).tone === 'warn' ? 'text-warn' : 'text-error'"
+                       :data-testid="`settings-account-status-detail-${acct.id}`"
+                     >{{ heldAccountNotice(acct, formatServiceName(service.name))?.detail ?? accountDescriptor(acct).label }}</div>
                    </div>
                    <div class="flex shrink-0 items-center gap-0.5">
                      <button
@@ -250,7 +259,11 @@
 
 <script setup lang="ts">
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
-import { isAccountBlocked, isAccountChecking, serviceConnectionLabel } from '@/utils/serviceConnection'
+import {
+  heldAccountNotice,
+  serviceConnectionDescriptor,
+  serviceConnectionLabel,
+} from '@/utils/serviceConnection'
 import {
   formatServiceName,
   getServiceMaterialIcon,
@@ -452,15 +465,22 @@ function getServiceStatusText(serviceName: string): string {
   return serviceConnectionLabel(acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid, invalid_reason: acct.invalid_reason } : null)
 }
 
+function accountDescriptor(acct: Account) {
+  return serviceConnectionDescriptor({
+    connected: acct.is_active,
+    credentials_invalid: acct.credentials_invalid,
+    invalid_reason: acct.invalid_reason,
+  })
+}
+
 function getServiceStatusType(serviceName: string): 'success' | 'warning' | 'error' {
   const norm = resolveServiceName(serviceName)
   const status = getServiceStatus(norm)
-  if (status?.credentials_invalid) return 'error'
-  if (status?.connected) return 'success'
+  if (status) return serviceConnectionDescriptor(status).serviceCardStatusType
   const acct = getCurrentAccount(norm)
-  if (acct?.credentials_invalid) return 'error'
-  if (acct?.is_active) return 'success'
-  return 'warning'
+  return serviceConnectionDescriptor(
+    acct ? { connected: acct.is_active, credentials_invalid: acct.credentials_invalid, invalid_reason: acct.invalid_reason } : null
+  ).serviceCardStatusType
 }
 
 function resolveServiceName(idOrName?: string | number): string {

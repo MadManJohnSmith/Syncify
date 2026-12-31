@@ -8,7 +8,7 @@ import StatusBar from '@/components/StatusBar.vue'
 import { useGlobalTasks, resetGlobalTasks } from '@/composables/useGlobalTasks'
 import { useEventBus } from '@/composables/useEventBus'
 import { usePlayer } from '@/composables/usePlayer'
-import { resetMocks, emitMockEvent } from '../setup'
+import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -153,6 +153,44 @@ describe('StatusBar: native buttons, popover close labels, and focus-visible (WC
     expect(trackInfo.element.tagName).toBe('BUTTON')
     expect(trackInfo.attributes('type')).toBe('button')
     expect(trackInfo.classes()).toContain('focus-visible:ring-2')
+
+    wrapper.unmount()
+  })
+
+  it('renders connected, checking, reconnect, blocked, and disconnected states with shared descriptor tones and icons', async () => {
+    mockInvoke((command) => {
+      if (command === 'get_service_statuses') {
+        return [
+          { name: 'spotify', connected: true, credentials_invalid: false, invalid_reason: null },
+          { name: 'qobuz', connected: true, credentials_invalid: true, invalid_reason: 'check_pending' },
+          { name: 'tidal', connected: true, credentials_invalid: true, invalid_reason: 'account_blocked' },
+          { name: 'soundcloud', connected: true, credentials_invalid: true, invalid_reason: null },
+          { name: 'deezer', connected: false, credentials_invalid: false, invalid_reason: null },
+        ]
+      }
+      if (command === 'get_storage_stats') return { used_bytes: 0, total_bytes: 0, available_bytes: 0 }
+      if (command === 'get_download_settings') return { download_path: '' }
+      return []
+    })
+
+    const wrapper = await mountBar()
+    await wrapper.get('[data-testid="status-bar-network"]').trigger('click')
+    await flushPromises()
+
+    const expectRow = (name: string, state: string, tone: string, textClass: string, icon: string, label: string) => {
+      const row = wrapper.get(`[data-testid="status-bar-service-${name}"]`)
+      expect(row.attributes('data-connection-state')).toBe(state)
+      const statusEl = row.get(`[data-tone="${tone}"]`)
+      expect(statusEl.classes()).toContain(textClass)
+      expect(statusEl.get('.app-icon').text()).toBe(icon)
+      expect(statusEl.text()).toContain(label)
+    }
+
+    expectRow('spotify', 'connected', 'ok', 'text-ok', 'check_circle', 'Connected')
+    expectRow('qobuz', 'checking', 'warn', 'text-warn', 'hourglass_top', 'Checking account')
+    expectRow('tidal', 'blocked', 'error', 'text-error', 'block', 'Account blocked')
+    expectRow('soundcloud', 'reconnect', 'error', 'text-error', 'key', 'Reconnect required')
+    expectRow('deezer', 'disconnected', 'neutral', 'text-ink-2', 'link_off', 'Not connected')
 
     wrapper.unmount()
   })

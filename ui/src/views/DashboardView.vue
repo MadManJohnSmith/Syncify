@@ -314,13 +314,18 @@
               <span class="tp-label">Providers</span>
               <span
                 class="material-symbols-outlined text-[16px]"
-                :class="providerHealth.invalid > 0 ? 'text-warn' : 'text-accent'"
+                :class="providerHealth.tone === 'error' ? 'text-error' : providerHealth.tone === 'warn' ? 'text-warn' : 'text-accent'"
                 aria-hidden="true"
               >sync</span>
             </div>
             <div class="flex items-baseline justify-between gap-2 min-w-0">
               <p class="tp-kpi-value" data-testid="kpi-providers-value">{{ providerHealth.connected }} / {{ providerHealth.total }}</p>
-              <span v-if="providerHealth.invalid > 0" class="text-xs font-medium text-warn truncate">{{ providerHealth.invalid }} need sign-in</span>
+              <span
+                v-if="providerHealth.summary"
+                class="text-xs font-medium truncate"
+                :class="providerHealth.tone === 'error' ? 'text-error' : 'text-warn'"
+                data-testid="kpi-providers-summary"
+              >{{ providerHealth.summary }}</span>
             </div>
             <p class="tp-kpi-foot" data-testid="kpi-providers-foot">{{ lastSyncLabel }}</p>
           </button>
@@ -691,6 +696,7 @@
                       <StatusIndicator
                         :tone="providerStatusTone(group.status)"
                         :label="group.statusLabel"
+                        :icon="group.statusIcon"
                         size="xs"
                         class="shrink-0"
                         data-testid="provider-status"
@@ -725,12 +731,17 @@
                           <StatusIndicator
                             :tone="providerStatusTone(account.status)"
                             :label="account.statusLabel"
+                            :icon="account.statusIcon"
                             size="xs"
                             class="shrink-0"
                             data-testid="provider-account-status"
                           />
                           <span class="text-ink truncate">{{ account.label }}</span>
-                          <span v-if="account.note" class="shrink-0" :class="account.status === 'warn' ? 'text-warn' : 'text-ink-3'">· {{ account.note }}</span>
+                          <span
+                            v-if="account.note"
+                            class="shrink-0"
+                            :class="account.status === 'error' ? 'text-error' : account.status === 'warn' ? 'text-warn' : 'text-ink-3'"
+                          >· {{ account.note }}</span>
                         </span>
                         <span class="tabular-nums text-ink-2">{{ account.trackCount === null ? '—' : account.trackCount.toLocaleString() }}</span>
                       </li>
@@ -847,7 +858,8 @@ import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import ContinueListeningProgress from '@/components/ContinueListeningProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
-import { ICONS } from '@/design/icons'
+import { ICONS, type IconName } from '@/design/icons'
+import { SERVICE_CONNECTION_DESCRIPTORS, serviceConnectionState } from '@/utils/serviceConnection'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DashboardView' })
@@ -1136,10 +1148,30 @@ const diskUsedPercent = computed<number | null>(() => {
 
 const providerHealth = computed(() => {
   const list = serviceStatuses.value
+  let connected = 0
+  let reconnect = 0
+  let blocked = 0
+  let checking = 0
+  for (const s of list) {
+    const state = serviceConnectionState(s)
+    if (state === 'connected') connected += 1
+    else if (state === 'reconnect') reconnect += 1
+    else if (state === 'blocked') blocked += 1
+    else if (state === 'checking') checking += 1
+  }
+  const parts: string[] = []
+  if (blocked > 0) parts.push(`${blocked} blocked`)
+  if (reconnect > 0) parts.push(`${reconnect} need sign-in`)
+  if (checking > 0) parts.push(`${checking} checking`)
   return {
     total: list.length,
-    connected: list.filter(s => s.connected && !s.credentials_invalid).length,
-    invalid: list.filter(s => s.credentials_invalid).length,
+    connected,
+    reconnect,
+    blocked,
+    checking,
+    invalid: reconnect + blocked + checking,
+    summary: parts.join(' · '),
+    tone: (blocked > 0 ? 'error' : (reconnect > 0 || checking > 0) ? 'warn' : 'ok') as 'ok' | 'warn' | 'error',
   }
 })
 
@@ -1194,10 +1226,13 @@ const vaultTotalLabel = computed(() => {
 /** Servicios de streaming que el panel lista aunque no tengan cuentas. */
 const STREAMING_SERVICES = new Set(['spotify', 'qobuz', 'tidal', 'deezer', 'soundcloud', 'apple music'])
 
-type ProviderStatus = 'ok' | 'warn' | 'off'
+type ProviderStatus = 'ok' | 'warn' | 'error' | 'off'
 
 function providerStatusTone(status: ProviderStatus): StatusTone {
-  return status === 'ok' ? 'ok' : status === 'warn' ? 'warn' : 'neutral'
+  if (status === 'ok') return 'ok'
+  if (status === 'error') return 'error'
+  if (status === 'warn') return 'warn'
+  return 'neutral'
 }
 
 interface ProviderAccountRow {
@@ -1206,6 +1241,7 @@ interface ProviderAccountRow {
   note: string | null
   status: ProviderStatus
   statusLabel: string
+  statusIcon?: IconName
   trackCount: number | null
 }
 
@@ -1216,6 +1252,7 @@ interface ProviderGroup {
   trackCount: number | null
   status: ProviderStatus
   statusLabel: string
+  statusIcon?: IconName
 }
 
 const expandedProviders = ref(new Set<string>())
@@ -1228,23 +1265,38 @@ function toggleProvider(key: string) {
 }
 
 function accountRow(account: Account, counts: LibraryQueryCounts | null): ProviderAccountRow {
-  const invalid = account.credentials_invalid === true
   const disabled = account.state === 'disabled' || !account.is_active
+  const connState = serviceConnectionState({
+    connected: !disabled,
+    credentials_invalid: account.credentials_invalid,
+    invalid_reason: account.invalid_reason,
+  })
   const count = counts?.byAccount.find(a => a.accountId === account.id)
-  const status: ProviderStatus = invalid ? 'warn' : disabled ? 'off' : 'ok'
-  return {
+  const base = {
     id: account.id,
     label: account.display_name || account.email || `Account ${account.id}`,
-    note: invalid ? 'Needs sign-in' : disabled ? 'Disabled' : null,
-    status,
-    statusLabel: status === 'ok' ? 'Connected' : status === 'warn' ? 'Needs attention' : 'Not connected',
     trackCount: counts ? (count?.count ?? 0) : null,
   }
+  if (connState === 'blocked') {
+    const d = SERVICE_CONNECTION_DESCRIPTORS.blocked
+    return { ...base, note: d.pillLabel, status: 'error', statusLabel: d.label, statusIcon: d.icon }
+  }
+  if (connState === 'checking') {
+    const d = SERVICE_CONNECTION_DESCRIPTORS.checking
+    return { ...base, note: d.pillLabel, status: 'warn', statusLabel: d.label, statusIcon: d.icon }
+  }
+  if (connState === 'reconnect') {
+    return { ...base, note: 'Needs sign-in', status: 'warn', statusLabel: 'Needs attention' }
+  }
+  if (disabled) {
+    return { ...base, note: 'Disabled', status: 'off', statusLabel: 'Not connected' }
+  }
+  return { ...base, note: null, status: 'ok', statusLabel: 'Connected' }
 }
 
 const providerGroups = computed<ProviderGroup[]>(() => {
   const counts = libraryCounts.value
-  const byKey = new Map<string, Omit<ProviderGroup, 'status' | 'statusLabel'>>()
+  const byKey = new Map<string, Omit<ProviderGroup, 'status' | 'statusLabel' | 'statusIcon'>>()
   const nameKey = (serviceName: string) => formatServiceName((serviceName || '').trim()).toLowerCase()
   const ensure = (serviceName: string) => {
     const key = nameKey(serviceName)
@@ -1272,11 +1324,23 @@ const providerGroups = computed<ProviderGroup[]>(() => {
 
   return [...byKey.values()]
     .map((group): ProviderGroup => {
-      const status: ProviderStatus = group.accounts.some(a => a.status === 'warn')
-        ? 'warn'
-        : group.accounts.some(a => a.status === 'ok') ? 'ok' : 'off'
-      const statusLabel = status === 'ok' ? 'Connected' : status === 'warn' ? 'Needs attention' : 'Not connected'
-      return { ...group, status, statusLabel }
+      if (group.accounts.some(a => a.status === 'error')) {
+        const d = SERVICE_CONNECTION_DESCRIPTORS.blocked
+        return { ...group, status: 'error', statusLabel: d.label, statusIcon: d.icon }
+      }
+      const warnAccounts = group.accounts.filter(a => a.status === 'warn')
+      if (warnAccounts.length > 0) {
+        const allChecking = warnAccounts.every(a => a.statusLabel === SERVICE_CONNECTION_DESCRIPTORS.checking.label)
+        if (allChecking) {
+          const d = SERVICE_CONNECTION_DESCRIPTORS.checking
+          return { ...group, status: 'warn', statusLabel: d.label, statusIcon: d.icon }
+        }
+        return { ...group, status: 'warn', statusLabel: 'Needs attention' }
+      }
+      if (group.accounts.some(a => a.status === 'ok')) {
+        return { ...group, status: 'ok', statusLabel: 'Connected' }
+      }
+      return { ...group, status: 'off', statusLabel: 'Not connected' }
     })
     .sort((a, b) => Number(b.accounts.length > 0) - Number(a.accounts.length > 0)
       || (b.trackCount ?? 0) - (a.trackCount ?? 0)
