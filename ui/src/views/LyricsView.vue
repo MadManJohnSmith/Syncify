@@ -101,39 +101,65 @@
         >
           <template #actions>
             <!-- Fetch Dropdown -->
-            <div class="relative">
-              <button @click="showFetchDropdown = !showFetchDropdown" class="flex items-center gap-2 px-3 py-2 bg-accent text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors">
-                <span class="material-symbols-outlined text-[14px]">download</span>
+            <div ref="fetchMenuRootRef" class="relative">
+              <button
+                ref="fetchMenuTriggerRef"
+                type="button"
+                v-bind="fetchMenu.triggerAttrs.value"
+                data-testid="lyrics-batch-fetch-trigger"
+                @click="fetchMenu.toggle()"
+                @keydown="fetchMenu.onTriggerKeydown"
+                class="flex items-center gap-2 px-3 py-2 bg-accent text-on-accent hover:bg-accent-hover rounded-lg text-xs font-medium transition-colors"
+              >
+                <span class="material-symbols-outlined text-[14px]" aria-hidden="true">download</span>
                 Fetch Lyrics
-                <span class="material-symbols-outlined text-[12px]">expand_more</span>
+                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">expand_more</span>
               </button>
-              <Teleport to="body">
-                <div v-if="showFetchDropdown" class="fixed inset-0 z-20" @click="showFetchDropdown = false"></div>
-              </Teleport>
               <Transition name="fade">
-                <div v-if="showFetchDropdown" class="absolute top-full left-0 mt-1 w-44 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
-                  <button @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Prefer synced</button>
-                  <button @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Unsynced OK</button>
-                  <button @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Synced only</button>
+                <div
+                  v-if="fetchMenu.isOpen.value"
+                  ref="fetchMenuRef"
+                  v-bind="fetchMenu.menuAttrs.value"
+                  aria-label="Fetch lyrics mode"
+                  data-testid="lyrics-batch-fetch-menu"
+                  class="absolute top-full left-0 mt-1 w-44 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30"
+                  @keydown="fetchMenu.onMenuKeydown"
+                >
+                  <button type="button" role="menuitem" tabindex="-1" @click="applyFetchMode('prefer_synced')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Prefer synced</button>
+                  <button type="button" role="menuitem" tabindex="-1" @click="applyFetchMode('any')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Unsynced OK</button>
+                  <button type="button" role="menuitem" tabindex="-1" @click="applyFetchMode('synced_only')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Synced only</button>
                 </div>
               </Transition>
             </div>
 
             <!-- Export Dropdown -->
-            <div class="relative">
-              <button @click="showExportDropdown = !showExportDropdown" class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors">
-                <span class="material-symbols-outlined text-[14px]">save</span>
+            <div ref="exportMenuRootRef" class="relative">
+              <button
+                ref="exportMenuTriggerRef"
+                type="button"
+                v-bind="exportMenu.triggerAttrs.value"
+                data-testid="lyrics-batch-export-trigger"
+                @click="exportMenu.toggle()"
+                @keydown="exportMenu.onTriggerKeydown"
+                class="flex items-center gap-2 px-3 py-2 bg-ok/20 text-ok hover:bg-ok/30 rounded-lg text-xs font-medium transition-colors"
+              >
+                <span class="material-symbols-outlined text-[14px]" aria-hidden="true">save</span>
                 Export
-                <span class="material-symbols-outlined text-[12px]">expand_more</span>
+                <span class="material-symbols-outlined text-[12px]" aria-hidden="true">expand_more</span>
               </button>
-              <Teleport to="body">
-                <div v-if="showExportDropdown" class="fixed inset-0 z-20" @click="showExportDropdown = false"></div>
-              </Teleport>
               <Transition name="fade">
-                <div v-if="showExportDropdown" class="absolute top-full left-0 mt-1 w-32 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30">
-                  <button @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">LRC Format</button>
-                  <button @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">TTML Format</button>
-                  <button @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Plain TXT</button>
+                <div
+                  v-if="exportMenu.isOpen.value"
+                  ref="exportMenuRef"
+                  v-bind="exportMenu.menuAttrs.value"
+                  aria-label="Export lyrics format"
+                  data-testid="lyrics-batch-export-menu"
+                  class="absolute top-full left-0 mt-1 w-32 bg-surface rounded-lg shadow-xl border border-line overflow-hidden z-30"
+                  @keydown="exportMenu.onMenuKeydown"
+                >
+                  <button type="button" role="menuitem" tabindex="-1" @click="exportSelectedLyrics('lrc')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">LRC Format</button>
+                  <button type="button" role="menuitem" tabindex="-1" @click="exportSelectedLyrics('ttml')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">TTML Format</button>
+                  <button type="button" role="menuitem" tabindex="-1" @click="exportSelectedLyrics('txt')" class="w-full px-3 py-2 text-left text-xs text-ink-2 hover:bg-elevated">Plain TXT</button>
                 </div>
               </Transition>
             </div>
@@ -1388,6 +1414,7 @@ import {
   useUnsavedChangesGuard,
 } from '@/composables/useUnsavedChangesGuard'
 import { formatActionError, reportActionError } from '@/composables/useActionError'
+import { useMenuButton } from '@/composables/useMenuButton'
 
 // ==============================================
 // SEARCH AND FILTER
@@ -1429,8 +1456,24 @@ const showSyncEditor = ref(false)
 const syncEditorRef = ref<HTMLElement | null>(null)
 useFocusTrap(syncEditorRef, showSyncEditor)
 const showLyricsHistory = ref(false)
-const showFetchDropdown = ref(false)
-const showExportDropdown = ref(false)
+const fetchMenu = useMenuButton({
+  idPrefix: 'lyrics-fetch',
+  onOpen: () => exportMenu.close({ restoreFocus: false }),
+})
+const {
+  rootRef: fetchMenuRootRef,
+  triggerRef: fetchMenuTriggerRef,
+  menuRef: fetchMenuRef,
+} = fetchMenu
+const exportMenu = useMenuButton({
+  idPrefix: 'lyrics-export',
+  onOpen: () => fetchMenu.close({ restoreFocus: false }),
+})
+const {
+  rootRef: exportMenuRootRef,
+  triggerRef: exportMenuTriggerRef,
+  menuRef: exportMenuRef,
+} = exportMenu
 
 // Inline feedback banner (single-slot, auto-dismissed)
 const actionMessage = ref<string | null>(null)
@@ -2796,7 +2839,7 @@ async function requestCancelBatchFetch(): Promise<void> {
  * Settings > Lyrics queda como estaba.
  */
 async function applyFetchMode(mode: FetchMode) {
-  showFetchDropdown.value = false
+  fetchMenu.close({ restoreFocus: true })
   await batchFetchSelectedLyrics(mode)
 }
 
@@ -3033,7 +3076,7 @@ async function exportLyricsRecords(items: ExportItem[], fmt: 'lrc' | 'txt' | 'tt
 }
 
 async function exportSelectedLyrics(fmt: 'lrc' | 'txt' | 'ttml') {
-  showExportDropdown.value = false
+  exportMenu.close({ restoreFocus: true })
   const ids = selectedTracks.value.length > 0
     ? [...selectedTracks.value]
     : selectedTrackId.value

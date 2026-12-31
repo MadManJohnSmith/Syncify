@@ -23,60 +23,60 @@
   >
     <!-- Left Section: Background Processes (BP-02/BP-04).
          It does not announce active downloads: those are checked in DownloadsView. -->
-    <button
-      type="button"
-      class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors shrink-0"
-      aria-haspopup="dialog"
-      :aria-expanded="showSyncPopover"
-      @click="toggleSyncPopover"
-      :title="syncTooltip"
-      aria-label="Background Processes"
-    >
-      <template v-if="syncState === 'syncing'">
-        <AppIcon name="sync" size="xs" class="text-info animate-spin" />
-        <span class="sync-status__label text-info">
-          <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
-          <template v-else>{{ syncService }}...</template>
-        </span>
-        <span v-if="backgroundHasDeterminateProgress" class="text-info">{{ syncProgress }}%</span>
-      </template>
+    <div class="relative shrink-0">
+      <button
+        ref="syncTriggerRef"
+        type="button"
+        class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors shrink-0"
+        aria-haspopup="dialog"
+        :aria-expanded="showSyncPopover"
+        :aria-controls="showSyncPopover ? syncPopoverId : undefined"
+        @click="toggleSyncPopover"
+        :title="syncTooltip"
+        aria-label="Background Processes"
+      >
+        <template v-if="syncState === 'syncing'">
+          <AppIcon name="sync" size="xs" class="text-info animate-spin" />
+          <span class="sync-status__label text-info">
+            <template v-if="backgroundTasks.length > 1">{{ backgroundTasks.length }} background processes</template>
+            <template v-else>{{ syncService }}...</template>
+          </span>
+          <span v-if="backgroundHasDeterminateProgress" class="text-info">{{ syncProgress }}%</span>
+        </template>
 
-      <template v-else-if="syncState === 'idle'">
-        <AppIcon name="check_circle" size="xs" class="text-ok" />
-        <span class="sync-status__label text-ink-2">Background Processes</span>
-      </template>
+        <template v-else-if="syncState === 'idle'">
+          <AppIcon name="check_circle" size="xs" class="text-ok" />
+          <span class="sync-status__label text-ink-2">Background Processes</span>
+        </template>
 
-      <template v-else-if="syncState === 'error'">
-        <AppIcon name="warning" size="xs" class="text-error" />
-        <span class="sync-status__label text-error">Background process failed</span>
-      </template>
+        <template v-else-if="syncState === 'error'">
+          <AppIcon name="warning" size="xs" class="text-error" />
+          <span class="sync-status__label text-error">Background process failed</span>
+        </template>
 
-      <template v-else-if="syncState === 'paused'">
-        <AppIcon name="pause_circle" size="xs" class="text-warn" />
-        <span class="sync-status__label text-warn">Background process paused</span>
-      </template>
-    </button>
+        <template v-else-if="syncState === 'paused'">
+          <AppIcon name="pause_circle" size="xs" class="text-warn" />
+          <span class="sync-status__label text-warn">Background process paused</span>
+        </template>
+      </button>
 
-    
-    <!-- Background Processes Popover (BP-02/BP-04)
-         Renamed from "Sync Details": this panel no longer describes ONE
-         sync, it describes the set of BACKGROUND processes
-         (sync, metadata enrichment, lyrics). That is why it filters out
-         `download` (foreground in DownloadsView) and `scan` / `import`
-         started synchronously from the UI (AccountsView.vue:1359-1396). -->
-    <Transition name="slide-up">
-      <div v-if="showSyncPopover" :class="['status-popover absolute z-[160] left-3 w-64 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
-        <div class="flex items-center justify-between mb-3">
-          <span class="font-medium text-ink">Background Processes</span>
-          <IconButton
-            label="Close background processes"
-            icon="close"
-            icon-size="xs"
-            icon-class="text-ink-2"
-            class="icon-btn-target p-1 hover:bg-elevated rounded"
-            @click="showSyncPopover = false"
-          />
-        </div>
+      <!-- Background Processes Popover (BP-02/BP-04)
+           Renamed from "Sync Details": this panel no longer describes ONE
+           sync, it describes the set of BACKGROUND processes
+           (sync, metadata enrichment, lyrics). That is why it filters out
+           `download` (foreground in DownloadsView) and `scan` / `import`
+           started synchronously from the UI (AccountsView.vue:1359-1396). -->
+      <PopoverPanel
+        :id="syncPopoverId"
+        v-model:open="showSyncPopover"
+        title="Background Processes"
+        close-label="Close background processes"
+        side="top"
+        align="left"
+        width="16rem"
+        :return-focus-to="syncTriggerRef"
+        class="status-popover z-[160]"
+      >
 
         <div v-if="syncState === 'syncing' && taskProgressRows.length > 0" class="space-y-2">
           <div class="flex items-center gap-2">
@@ -164,12 +164,12 @@
         <div v-else class="text-sm text-ink-2">
           <p>No background processes running.</p>
           <p class="text-xs text-ink-3 mt-1">Last synced: {{ lastSyncTime }}</p>
-          <button @click="syncAll" class="w-full mt-3 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+          <button type="button" @click="syncAll" class="w-full mt-3 py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
 Open Accounts to Sync
           </button>
         </div>
-      </div>
-    </Transition>
+      </PopoverPanel>
+    </div>
 
 
     <!-- Center Section: Network & Operations
@@ -193,6 +193,7 @@ Open Accounts to Sync
            inherits that level instead of creating a new one. -->
       <div class="relative">
         <button
+          ref="networkTriggerRef"
           type="button"
           class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
           @click="toggleNetworkPopover"
@@ -201,25 +202,25 @@ Open Accounts to Sync
           :aria-label="`Network status: ${networkLabel}`"
           aria-haspopup="dialog"
           :aria-expanded="showNetworkPopover"
+          :aria-controls="showNetworkPopover ? networkPopoverId : undefined"
         >
           <span :class="['w-2 h-2 rounded-full', isOnline ? 'bg-ok' : 'bg-error']" aria-hidden="true"></span>
           <span :class="['network-status__label', isOnline ? 'text-ink-2' : 'text-error']" data-testid="status-bar-network-label">{{ networkLabel }}</span>
         </button>
 
         <!-- Network Popover: anchored to the Online button (see comment above). -->
-        <Transition name="slide-up">
-          <div v-if="showNetworkPopover" :style="networkPopoverStyle()" class="status-popover absolute z-[160] w-72 max-w-[calc(100vw-1.5rem)] bg-surface border border-line rounded-xl shadow-xl p-4">
-            <div class="flex items-center justify-between mb-3">
-              <span class="font-medium text-ink">Network Status</span>
-              <IconButton
-                label="Close network status"
-                icon="close"
-                icon-size="xs"
-                icon-class="text-ink-2"
-                class="icon-btn-target p-1 hover:bg-elevated rounded"
-                @click="showNetworkPopover = false"
-              />
-            </div>
+        <PopoverPanel
+          :id="networkPopoverId"
+          v-model:open="showNetworkPopover"
+          title="Network Status"
+          close-label="Close network status"
+          side="top"
+          align="center"
+          width="18rem"
+          :shift="networkPopoverShift()"
+          :return-focus-to="networkTriggerRef"
+          class="status-popover z-[160] max-w-[calc(100vw-1.5rem)]"
+        >
 
             <div class="space-y-3 text-sm">
               <div class="flex items-center justify-between">
@@ -248,8 +249,7 @@ Open Accounts to Sync
                 </div>
               </div>
             </div>
-          </div>
-        </Transition>
+        </PopoverPanel>
       </div>
     </div>
     
@@ -462,44 +462,45 @@ Open Accounts to Sync
     </nav>
 
     <!-- Storage keeps the bottom-right corner and its popover anchored to
-         right-3. -->
-    <button
-      type="button"
-      class="status-section storage-info hidden sm:inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line-control bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
-      @click="toggleStoragePopover"
-      title="Storage usage"
-      aria-haspopup="dialog"
-      :aria-expanded="showStoragePopover"
-      data-testid="status-bar-storage"
-    >
-      <AppIcon name="hard_drive_2" size="xs" class="text-ink-2" />
-      <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
-      
-      <!-- Mini Progress Bar -->
-      <span class="mini-progress-bar w-10">
-        <ProgressBar
-          :value="storagePercent"
-          :tone="storageProgressTone"
-          size="xs"
-          label="Storage usage"
-        />
-      </span>
-    </button>
-    
-    <!-- Storage Popover -->
-    <Transition name="slide-up">
-      <div v-if="showStoragePopover" :class="['status-popover absolute z-[160] right-3 w-72 bg-surface border border-line rounded-xl shadow-xl p-4', 'bottom-full mb-2']">
-        <div class="flex items-center justify-between mb-3">
-          <span class="font-medium text-ink">Storage Details</span>
-          <IconButton
-            label="Close storage details"
-            icon="close"
-            icon-size="xs"
-            icon-class="text-ink-2"
-            class="icon-btn-target p-1 hover:bg-elevated rounded"
-            @click="showStoragePopover = false"
+         right-0 inside its wrapper. -->
+    <div class="relative hidden sm:inline-flex shrink-0">
+      <button
+        ref="storageTriggerRef"
+        type="button"
+        class="status-section storage-info inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line-control bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
+        @click="toggleStoragePopover"
+        title="Storage usage"
+        aria-haspopup="dialog"
+        :aria-expanded="showStoragePopover"
+        :aria-controls="showStoragePopover ? storagePopoverId : undefined"
+        data-testid="status-bar-storage"
+      >
+        <AppIcon name="hard_drive_2" size="xs" class="text-ink-2" />
+        <span class="text-ink-2">{{ storageUsed }} / {{ storageTotal }}</span>
+        
+        <!-- Mini Progress Bar -->
+        <span class="mini-progress-bar w-10">
+          <ProgressBar
+            :value="storagePercent"
+            :tone="storageProgressTone"
+            size="xs"
+            label="Storage usage"
           />
-        </div>
+        </span>
+      </button>
+      
+      <!-- Storage Popover -->
+      <PopoverPanel
+        :id="storagePopoverId"
+        v-model:open="showStoragePopover"
+        title="Storage Details"
+        close-label="Close storage details"
+        side="top"
+        align="right"
+        width="18rem"
+        :return-focus-to="storageTriggerRef"
+        class="status-popover z-[160]"
+      >
         
         <div class="space-y-3 text-sm">
           <div class="flex items-center justify-between">
@@ -528,13 +529,13 @@ Open Accounts to Sync
           
           <div class="pt-2">
             <p class="text-ink-3 text-xs truncate mb-2">{{ storagePath }}</p>
-            <button @click="changeLocation" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
+            <button type="button" @click="changeLocation" class="w-full py-2 bg-accent-soft text-accent hover:bg-accent/30 rounded-lg text-sm">
               Change Location
             </button>
           </div>
         </div>
-      </div>
-    </Transition>
+      </PopoverPanel>
+    </div>
 
     <!-- Ventana estrecha (< lg): barra inferior con Dashboard, Library,
          Playlists, Downloads y More (decisión de diseño). Va dentro de la barra
@@ -585,9 +586,9 @@ Open Accounts to Sync
 
 
 <script setup lang="ts">
-import { useEscapeLayer } from '@/composables/useEscapeLayer'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
+import PopoverPanel from '@/components/ui/PopoverPanel.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { trackMenu, type MenuItem } from '@/actions/contextMenu'
@@ -666,32 +667,26 @@ const statusBarEl = ref<HTMLElement | null>(null)
  * on every repaint of the component, and `showNetworkPopover` does force a new
  * one on open and close.
  */
-function networkPopoverStyle(): Record<string, string> {
-  // Appears above the button; the `mb-2` is the visual separation.
-  const base: Record<string, string> = {
-    position: 'absolute',
-    bottom: '100%',
-    left: '50%',
-    transform: 'translateX(-50%)',
-    'margin-bottom': '0.5rem',
-  }
+const syncPopoverId = 'status-bar-sync-popover'
+const networkPopoverId = 'status-bar-network-popover'
+const storagePopoverId = 'status-bar-storage-popover'
+const syncTriggerRef = ref<HTMLButtonElement | null>(null)
+const networkTriggerRef = ref<HTMLButtonElement | null>(null)
+const storageTriggerRef = ref<HTMLButtonElement | null>(null)
+
+function networkPopoverShift(): number {
   const host = statusBarEl.value
-  if (!host) return base
+  if (!host) return 0
   const barRect = host.getBoundingClientRect()
   const anchorRect = host.querySelector('.network-status')?.getBoundingClientRect() ?? barRect
-  // The panel is 288px wide (w-72); half is reserved so it does not overflow.
+  if (barRect.width === 0 && anchorRect.width === 0) return 0
+  // The panel is 288px wide (18rem); clamp horizontally within the status bar.
   const halfPanel = 288 / 2
   const roomLeft = anchorRect.left - barRect.left + (anchorRect.width / 2) - halfPanel
   const roomRight = barRect.right - (anchorRect.left + anchorRect.width / 2) - halfPanel
-  if (roomLeft < 0) {
-    // Does not fit on the left: align to the left edge of the bar.
-    return { ...base, left: '0px', transform: 'none' }
-  }
-  if (roomRight < 0) {
-    // Does not fit on the right: align to the right edge of the bar.
-    return { ...base, left: 'auto', right: '0px', transform: 'none' }
-  }
-  return base
+  if (roomLeft < 0) return Math.ceil(-roomLeft)
+  if (roomRight < 0) return -Math.ceil(-roomRight)
+  return 0
 }
 
 // Global Tasks Integration
@@ -1236,22 +1231,6 @@ function handleOutsideClick(e: MouseEvent) {
     showStoragePopover.value = false
   }
 }
-
-// X-68: Escape closes the open panel (and only that).
-useEscapeLayer(
-  () => showSyncPopover.value || showNetworkPopover.value || showStoragePopover.value,
-  () => {
-    // Focus inside the panel would be lost with it: hand it back to the trigger.
-    if (document.activeElement?.closest('.status-popover')) {
-      const trigger = showSyncPopover.value ? '.sync-status'
-        : showNetworkPopover.value ? '.network-status' : '.storage-info'
-      statusBarEl.value?.querySelector<HTMLElement>(trigger)?.focus()
-    }
-    showSyncPopover.value = false
-    showNetworkPopover.value = false
-    showStoragePopover.value = false
-  },
-)
 
 watch(syncState, (nextState, prevState) => {
   if (nextState === prevState) return

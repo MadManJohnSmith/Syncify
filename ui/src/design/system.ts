@@ -38,7 +38,7 @@ export const MODAL_SIZES = {
 } as const
 
 export type ModalSize = keyof typeof MODAL_SIZES
-export type ModalPlacement = 'center' | 'top' | 'right'
+export type ModalPlacement = 'center' | 'top' | 'right' | 'left'
 
 export const MODAL_DEFAULTS = {
   size: 'md' as ModalSize,

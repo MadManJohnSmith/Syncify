@@ -2,7 +2,6 @@
   <div
     ref="rootRef"
     class="relative inline-flex items-center"
-    @keydown.esc="onEscape"
   >
     <button
       ref="triggerRef"
@@ -10,11 +9,10 @@
       :class="triggerClasses"
       :title="triggerLabel"
       :aria-label="triggerLabel"
-      aria-haspopup="menu"
-      :aria-expanded="isOpen"
-      :aria-controls="popoverId"
+      v-bind="triggerAttrs"
       :data-testid="`${testIdPrefix}-trigger`"
-      @click="togglePopover"
+      @click="toggle"
+      @keydown="onTriggerKeydown"
     >
       <span
         v-if="isSwitchingOutputDevice"
@@ -41,16 +39,10 @@
 
     <div
       v-if="isOpen"
-      :id="popoverId"
-      ref="popoverRef"
-      role="menu"
-      aria-label="Audio output device"
       :data-testid="`${testIdPrefix}-popover`"
       class="absolute bottom-[calc(100%+8px)] w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-surface shadow-lg p-2 space-y-2"
       :class="popoverClasses"
       :style="popoverStyle"
-      @keydown.down.prevent="moveFocus(1)"
-      @keydown.up.prevent="moveFocus(-1)"
     >
       <div class="flex items-start justify-between gap-2 px-2 pt-1 pb-2 border-b border-line">
         <div class="min-w-0">
@@ -80,10 +72,17 @@
         </button>
       </div>
 
-      <div class="max-h-56 overflow-y-auto space-y-0.5">
+      <div
+        ref="menuRef"
+        v-bind="menuAttrs"
+        aria-label="Audio output device"
+        class="max-h-56 overflow-y-auto space-y-0.5"
+        @keydown="onMenuKeydown"
+      >
         <button
           type="button"
           role="menuitemradio"
+          tabindex="-1"
           :aria-checked="selectedDeviceId === null"
           :disabled="isSwitchingOutputDevice"
           data-testid="output-option-default"
@@ -109,6 +108,7 @@
           v-if="disconnectedSavedDevice"
           type="button"
           role="menuitemradio"
+          tabindex="-1"
           aria-checked="true"
           disabled
           data-testid="output-option-disconnected"
@@ -123,6 +123,7 @@
           :key="device.id"
           type="button"
           role="menuitemradio"
+          tabindex="-1"
           :aria-checked="selectedDeviceId === device.id"
           :disabled="isSwitchingOutputDevice"
           :data-testid="`output-option-${device.id}`"
@@ -141,15 +142,15 @@
             class="shrink-0"
           />
         </button>
-
-        <p
-          v-if="!isLoadingOutputDevices && devices.length === 0"
-          class="px-2 py-2 text-[11px] text-ink-2 text-center"
-          role="status"
-        >
-          No audio output devices detected.
-        </p>
       </div>
+
+      <p
+        v-if="!isLoadingOutputDevices && devices.length === 0"
+        class="px-2 py-2 text-[11px] text-ink-2 text-center"
+        role="status"
+      >
+        No audio output devices detected.
+      </p>
 
       <p
         v-if="isSwitchingOutputDevice"
@@ -188,11 +189,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
+import { useMenuButton } from '@/composables/useMenuButton'
 import { AppIcon } from '@/components/ui'
 import { ICONS } from '@/design/icons'
-import { nextFormId } from '@/utils/formId'
 
 const props = withDefaults(
   defineProps<{
@@ -206,12 +207,24 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ (e: 'open-change', open: boolean): void }>()
 
-const popoverId = nextFormId('audio-output-popover')
 const rootRef = ref<HTMLElement | null>(null)
-const triggerRef = ref<HTMLButtonElement | null>(null)
-const popoverRef = ref<HTMLElement | null>(null)
-const isOpen = ref(false)
 const popoverStyle = ref<Record<string, string>>({})
+
+const {
+  isOpen,
+  triggerRef,
+  menuRef,
+  triggerAttrs,
+  menuAttrs,
+  close,
+  toggle,
+  onTriggerKeydown,
+  onMenuKeydown,
+} = useMenuButton({
+  idPrefix: 'audio-output-popover',
+  rootRef,
+  onOpen: () => refreshDevices(),
+})
 
 const {
   devices,
@@ -297,65 +310,14 @@ function refreshDevices() {
   })
 }
 
-function togglePopover() {
-  if (isOpen.value) {
-    closePopover(false)
-  } else {
-    isOpen.value = true
-    refreshDevices()
-  }
-}
-
-function closePopover(returnFocus: boolean) {
-  if (!isOpen.value) return
-  isOpen.value = false
-  if (returnFocus) {
-    void nextTick(() => {
-      triggerRef.value?.focus()
-    })
-  }
-}
-
-function onEscape(event: KeyboardEvent) {
-  if (!isOpen.value) return
-  event.stopPropagation()
-  event.preventDefault()
-  closePopover(true)
-}
-
-function moveFocus(delta: 1 | -1) {
-  const container = popoverRef.value
-  if (!container) return
-  const items = Array.from(
-    container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'),
-  )
-  if (items.length === 0) return
-  const activeIndex = items.findIndex((el) => el === document.activeElement)
-  const nextIndex =
-    activeIndex === -1
-      ? delta > 0
-        ? 0
-        : items.length - 1
-      : (activeIndex + delta + items.length) % items.length
-  items[nextIndex]?.focus()
-}
-
 async function selectDevice(deviceId: string | null) {
   try {
     const updated = await setAudioOutputDevice(deviceId)
     if (!updated?.fallback_reason) {
-      closePopover(true)
+      close({ restoreFocus: true })
     }
   } catch {
     // Keep popover open so the user sees outputDeviceError.
-  }
-}
-
-function onOutsidePointerDown(event: PointerEvent) {
-  const target = event.target as Node | null
-  if (!target || !rootRef.value) return
-  if (!rootRef.value.contains(target)) {
-    closePopover(false)
   }
 }
 
@@ -363,17 +325,14 @@ watch(isOpen, (open) => {
   emit('open-change', open)
   if (open) {
     updatePopoverPosition()
-    document.addEventListener('pointerdown', onOutsidePointerDown)
     window.addEventListener('resize', updatePopoverPosition)
   } else {
     popoverStyle.value = {}
-    document.removeEventListener('pointerdown', onOutsidePointerDown)
     window.removeEventListener('resize', updatePopoverPosition)
   }
 })
 
 onUnmounted(() => {
-  document.removeEventListener('pointerdown', onOutsidePointerDown)
   window.removeEventListener('resize', updatePopoverPosition)
 })
 </script>

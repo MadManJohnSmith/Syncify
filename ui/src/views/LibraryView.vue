@@ -980,6 +980,7 @@
                       class="track-meta-badge relative z-10 inline-flex items-center gap-1 px-1 text-xs font-semibold rounded-[4px] bg-elevated text-ink-2 border border-line-control shrink-0 tabular-nums cursor-pointer hover:text-accent hover:border-accent/40"
                       data-testid="track-in-playlist-badge"
                       :data-playlist-count="track.playlistCount"
+                      aria-haspopup="dialog"
                       :title="`In ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} · click to see which`"
                       :aria-label="`Show the ${track.playlistCount} playlist${track.playlistCount === 1 ? '' : 's'} with this track`"
                       @click.stop="openTrackPlaylists($event, track)"
@@ -1357,33 +1358,39 @@
       </BaseModal>
 
       <!-- #47: playlists en las que está la pista (desde el badge) -->
-      <div
-        v-if="trackPlaylists"
+      <PopoverPanel
         ref="trackPlaylistsRef"
-        class="fixed z-50 w-64 max-h-72 overflow-y-auto rounded-[12px] bg-surface border border-line shadow-xl p-2"
-        :style="{ left: `${trackPlaylists.x}px`, top: `${trackPlaylists.y}px` }"
-        role="dialog"
-        :aria-label="`Playlists with ${trackPlaylists.title}`"
+        :open="!!trackPlaylists"
+        position="fixed"
+        :x="trackPlaylists?.x"
+        :y="trackPlaylists?.y"
+        width="16rem"
+        :title="trackPlaylists ? `In playlists · ${trackPlaylists.title}` : undefined"
+        :aria-label="trackPlaylists ? `Playlists with ${trackPlaylists.title}` : 'Track playlists'"
+        close-label="Close track playlists"
+        :return-focus-to="trackPlaylists?.triggerEl ?? null"
+        class="max-h-72 overflow-y-auto z-50"
         data-testid="track-playlists-popover"
-        @keydown.esc="trackPlaylists = null"
+        @close="trackPlaylists = null"
       >
-        <p class="px-2 pt-1 pb-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-ink-2 truncate">In playlists · {{ trackPlaylists.title }}</p>
-        <p v-if="trackPlaylists.loading" class="px-2 py-2 text-xs text-ink-2">Loading…</p>
-        <p v-else-if="trackPlaylists.error" class="px-2 py-2 text-xs text-error select-text">{{ trackPlaylists.error }}</p>
-        <p v-else-if="trackPlaylists.items.length === 0" class="px-2 py-2 text-xs text-ink-2">No live playlist found for this track.</p>
-        <button
-          v-for="item in trackPlaylists.items"
-          :key="item.id"
-          type="button"
-          class="w-full flex items-center gap-2 px-2 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
-          data-testid="track-playlists-item"
-          @click="openPlaylistFromBadge(item.id)"
-        >
-          <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">queue_music</span>
-          <span class="truncate flex-1">{{ item.name }}</span>
-          <span class="text-[10px] text-ink-3 shrink-0">{{ item.service }}</span>
-        </button>
-      </div>
+        <template v-if="trackPlaylists">
+          <p v-if="trackPlaylists.loading" class="px-2 py-2 text-xs text-ink-2">Loading…</p>
+          <p v-else-if="trackPlaylists.error" class="px-2 py-2 text-xs text-error select-text">{{ trackPlaylists.error }}</p>
+          <p v-else-if="trackPlaylists.items.length === 0" class="px-2 py-2 text-xs text-ink-2">No live playlist found for this track.</p>
+          <button
+            v-for="item in trackPlaylists.items"
+            :key="item.id"
+            type="button"
+            class="w-full flex items-center gap-2 px-2 py-2 rounded-[8px] text-left text-sm text-ink hover:bg-elevated cursor-pointer"
+            data-testid="track-playlists-item"
+            @click="openPlaylistFromBadge(item.id)"
+          >
+            <span class="material-symbols-outlined text-[16px] text-ink-3" aria-hidden="true">queue_music</span>
+            <span class="truncate flex-1">{{ item.name }}</span>
+            <span class="text-[10px] text-ink-3 shrink-0">{{ item.service }}</span>
+          </button>
+        </template>
+      </PopoverPanel>
 
       <BulkDownloadDialog
         v-if="bulkDownloadScope"
@@ -1601,6 +1608,7 @@ defineOptions({ name: 'LibraryView' })
 import { rangeIds } from '@/utils/rangeSelection'
 import { trackRowBackground } from '@/utils/trackRowState'
 import BaseModal from '@/components/ui/BaseModal.vue'
+import PopoverPanel from '@/components/ui/PopoverPanel.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import { hasServiceLogo } from '@/utils/serviceLogos'
@@ -1835,18 +1843,20 @@ const trackPlaylists = ref<{
   x: number
   y: number
   title: string
+  triggerEl: HTMLElement | null
   loading: boolean
   error: string | null
   items: Array<{ id: number; name: string; service: string }>
 } | null>(null)
-const trackPlaylistsRef = ref<HTMLElement | null>(null)
+const trackPlaylistsRef = ref<{ el: HTMLElement | null } | null>(null)
 
 async function openTrackPlaylists(event: MouseEvent, track: { id: number; title: string }) {
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const triggerEl = event.currentTarget as HTMLElement | null
+  const rect = triggerEl?.getBoundingClientRect() ?? { left: 8, bottom: 8 }
   const width = 256
   const x = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
   const y = Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 300))
-  const state = { x, y, title: track.title, loading: true, error: null as string | null, items: [] as Array<{ id: number; name: string; service: string }> }
+  const state = { x, y, title: track.title, triggerEl, loading: true, error: null as string | null, items: [] as Array<{ id: number; name: string; service: string }> }
   trackPlaylists.value = state
   try {
     const detail = await libraryApi.getTrackDetail(track.id)
@@ -1896,7 +1906,7 @@ function closeMenusOnOutsideClick(event: MouseEvent) {
   if (showFiltersMenu.value && !filtersMenuRef.value?.contains(target)) {
     showFiltersMenu.value = false
   }
-  if (trackPlaylists.value && !trackPlaylistsRef.value?.contains(target)) {
+  if (trackPlaylists.value && !trackPlaylistsRef.value?.el?.contains(target)) {
     trackPlaylists.value = null
   }
   if (showSortDropdown.value
