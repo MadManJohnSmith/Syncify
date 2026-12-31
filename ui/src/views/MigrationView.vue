@@ -729,24 +729,28 @@
             </template>
             <template #cell-actions="{ row: mig }">
               <div class="flex items-center justify-end gap-1">
-                <button @click="openMigrationDetails(mig)" class="btn btn--ghost btn--compact text-accent-ink">Details</button>
+                <button
+                  @click="openMigrationDetails(mig)"
+                  class="btn btn--ghost btn--compact text-accent-ink"
+                  :aria-label="formatActionLabel('Details', migrationRowLabel(mig))"
+                >Details</button>
                 <button
                   data-testid="migration-retry"
                   :disabled="!isTerminalMigration(mig.status) || retryingJobId !== null"
                   :title="isTerminalMigration(mig.status) ? 'Retry the items that failed, on the same destination account' : 'Available when the migration finishes'"
+                  :aria-label="formatActionLabel(retryMigrationLabel(mig), migrationRowLabel(mig))"
                   class="btn btn--ghost btn--compact"
                   @click="handleRetryMigration(mig)"
-                >{{ retryingJobId === String(mig.id) ? 'Retrying…' : 'Retry failed' }}</button>
-                <button
+                >{{ retryMigrationLabel(mig) }}</button>
+                <IconButton
                   data-testid="migration-delete"
                   :disabled="!isTerminalMigration(mig.status)"
-                  :title="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
+                  :label="formatActionLabel('Delete migration', migrationRowLabel(mig))"
+                  :tooltip="isTerminalMigration(mig.status) ? 'Delete migration' : 'Cancel the migration before deleting it'"
+                  :icon="ICONS.action.delete"
                   class="btn btn--ghost btn--icon hover:text-error"
-                  aria-label="Delete migration"
                   @click="handleDeleteMigration(String(mig.id))"
-                >
-                  <span class="material-symbols-outlined">delete</span>
-                </button>
+                />
               </div>
             </template>
           </DataTable>
@@ -1302,8 +1306,10 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import DataTable, { type DataTableColumn } from '@/components/ui/DataTable.vue'
 import ServiceLogo from '@/components/ui/ServiceLogo.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import { ICONS } from '@/design/icons'
+import { formatActionLabel } from '@/utils/actionLabel'
 import ErrorMessage from '@/components/ui/ErrorMessage.vue'
 import ProgressBar from '@/components/ui/ProgressBar.vue'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
@@ -1328,6 +1334,14 @@ import type { MigrationItem, MigrationItemFilter, MigrationItemSummary, Migratio
 // Accounts and Settings screens show, never the raw backend string (which can be
 // an opaque provider id or a session placeholder).
 import { formatAccountLabel } from '../composables/useAccountsStatus'
+
+function migrationRowLabel(mig: { source: string; dest: string; date: string }): string {
+  return `${mig.source} to ${mig.dest}, ${mig.date}`
+}
+
+function retryMigrationLabel(mig: { id: string | number }): string {
+  return retryingJobId.value === String(mig.id) ? 'Retrying…' : 'Retry failed'
+}
 
 // Initialize migration composable for backend integration
 const migration = useMigration()

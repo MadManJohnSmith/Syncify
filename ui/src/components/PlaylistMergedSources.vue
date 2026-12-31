@@ -3,8 +3,9 @@
  * P-29: the playlists merged into one sidebar entry, listed under it so each
  * source stays reachable.
  */
-import AppIcon from '@/components/ui/AppIcon.vue'
+import IconButton from '@/components/IconButton.vue'
 import { ICONS } from '@/design/icons'
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatPlaylistServiceName, type PlaylistListItem } from '@/utils/playlistCatalog'
 
 defineProps<{ sources: PlaylistListItem[]; selectedId: number | null }>()
@@ -31,14 +32,13 @@ const emit = defineEmits<{
           {{ source.serviceKey ? formatPlaylistServiceName(source.serviceKey) : 'Local' }} · {{ source.track_count }} tracks
         </span>
       </button>
-      <button
-        type="button"
+      <IconButton
         class="btn btn--ghost btn--compact target-min p-1 text-ink-2 hover:text-ink"
-        aria-label="Playlist options"
+        :label="formatActionLabel('Playlist options', source.name)"
+        :icon="ICONS.nav.rowMenu"
+        icon-size="sm"
         @click.stop="emit('menu', $event, source)"
-      >
-        <AppIcon :name="ICONS.nav.rowMenu" size="sm" />
-      </button>
+      />
     </li>
   </ul>
 </template>

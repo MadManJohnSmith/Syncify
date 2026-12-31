@@ -91,7 +91,7 @@
               type="button"
               class="btn btn--ghost btn--icon rounded-full target-min"
               title="Play from catalog"
-              aria-label="Play from catalog"
+              :aria-label="formatActionLabel('Play from catalog', track.title)"
               data-testid="catalog-detail-play"
               @click="emit('play', track)"
             >
@@ -102,7 +102,7 @@
               type="button"
               class="btn btn--ghost btn--icon rounded-full target-min"
               title="Add to play queue"
-              aria-label="Add to play queue"
+              :aria-label="formatActionLabel('Add to play queue', track.title)"
               data-testid="catalog-detail-queue"
               @click="emit('queue', track)"
             >
@@ -127,6 +127,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 /**
  * Ficha de álbum del catálogo (P10b, #409): pistas del álbum abierto con
  * reproducir/encolar como entradas efímeras. La descarga (P17, #148) se emite

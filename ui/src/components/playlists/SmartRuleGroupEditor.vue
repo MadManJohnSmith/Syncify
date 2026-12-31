@@ -107,15 +107,14 @@
             @input="onValueChange(node.index, $event)"
           >
 
-          <button
-            type="button"
+          <IconButton
             class="btn btn--ghost btn--compact target-min p-1 text-error"
-            aria-label="Remove condition"
+            :label="formatActionLabel('Remove condition', smartFieldOption(node.rule.field).label)"
+            :icon="ICONS.nav.close"
+            icon-size="md"
             data-testid="smart-remove-rule"
             @click="removeNode(node.index)"
-          >
-            <AppIcon :name="ICONS.nav.close" size="md" />
-          </button>
+          />
           <span v-if="!isCompleteSmartRule(node.rule)" class="text-xs text-warn" data-testid="smart-rule-incomplete">
             No value yet, so this condition is ignored.
           </span>
@@ -150,7 +149,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { AppIcon } from '@/components/ui'
+import IconButton from '@/components/IconButton.vue'
 import { ICONS } from '@/design/icons'
+import { formatActionLabel } from '@/utils/actionLabel'
 import type {
   SmartPlaylistRule,
   SmartPlaylistRuleGroup,

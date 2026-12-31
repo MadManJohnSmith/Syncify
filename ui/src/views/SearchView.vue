@@ -277,7 +277,7 @@
                           type="button"
                           class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                           title="Show in Library"
-                          aria-label="Show in Library"
+                          :aria-label="formatActionLabel('Show in Library', track.title)"
                           data-testid="search-show-in-library"
                           @click.stop="showInLibrary(track)"
                         >
@@ -289,7 +289,7 @@
                           type="button"
                           class="relative z-10 btn btn--ghost btn--icon target-min opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                           title="Download Track"
-                          aria-label="Download Track"
+                          :aria-label="formatActionLabel('Download Track', track.title)"
                           @click.stop="downloadTrack(track)"
                         >
                           <AppIcon :name="ICONS.nav.downloads" size="md" />
@@ -411,6 +411,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 /**
  * Search as a modal (R17).
  *

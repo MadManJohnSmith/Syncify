@@ -123,6 +123,7 @@ export default [
       'syncify/design-scale': 'error',
       'syncify/accessible-table-semantics': 'error',
       'syncify/no-skipped-heading-levels': 'error',
+      'syncify/no-static-aria-label-in-loop': 'error',
     },
   },
 ]

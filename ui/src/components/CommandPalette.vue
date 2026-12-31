@@ -115,7 +115,7 @@
             type="button"
             class="btn btn--ghost btn--icon target-min shrink-0"
             title="Show in Library (Shift+Enter)"
-            aria-label="Show in Library"
+            :aria-label="formatActionLabel('Show in Library', track.title)"
             data-testid="palette-show-in-library"
             @click.stop="showInLibrary(track)"
           >
@@ -260,6 +260,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { searchTracks } from '@/api/library'

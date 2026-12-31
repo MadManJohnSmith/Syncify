@@ -330,13 +330,13 @@
                       @move-prev="moveQueuedRow(row, -1, 'prev')"
                       @move-next="moveQueuedRow(row, 1, 'next')"
                     />
-                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" aria-label="Show details" @click.stop="selectedId = row.id">
+                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent" title="Phase Timings & Timeline" :aria-label="formatActionLabel('Show details', row.title)" @click.stop="selectedId = row.id">
                       <span class="material-symbols-outlined text-[18px]">info</span>
                     </button>
-                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" aria-label="Show in folder" :disabled="!row.trackId || row.missing" @click.stop="showInFolder(row.trackId)">
+                    <button v-if="row.status === 'complete'" type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-accent disabled:opacity-40" title="Show in Folder" :aria-label="formatActionLabel('Show in folder', row.title)" :disabled="!row.trackId || row.missing" @click.stop="showInFolder(row.trackId)">
                       <span class="material-symbols-outlined text-[18px]">folder_open</span>
                     </button>
-                    <button type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" aria-label="Remove from queue" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
+                    <button type="button" class="icon-btn-target inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-elevated hover:text-error" title="Remove from queue" :aria-label="formatActionLabel('Remove from queue', row.title)" data-testid="row-remove" @click.stop="removeQueueItem(row.id)">
                       <span class="material-symbols-outlined text-[18px]">close</span>
                     </button>
                   </span>
@@ -400,6 +400,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /
 // keepAliveViews.ts) filtra por `name`, y debe coincidir exactamente.
 defineOptions({ name: 'DownloadsView' })

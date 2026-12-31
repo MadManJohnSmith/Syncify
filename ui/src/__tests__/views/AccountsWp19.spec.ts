@@ -74,7 +74,7 @@ async function mountAccounts(): Promise<VueWrapper> {
 }
 
 async function openSettings(wrapper: VueWrapper, tab: 'import' | 'account') {
-  await wrapper.find('[data-testid="service-card-qobuz"] [aria-label="Service settings"]').trigger('click')
+  await wrapper.find('[data-testid="service-card-qobuz"] [aria-label^="Service settings"]').trigger('click')
   await flushPromises()
   if (tab === 'account') {
     await wrapper.findAll('.modal-tabs [role="tab"]')[1]!.trigger('click')

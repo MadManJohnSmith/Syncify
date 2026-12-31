@@ -68,16 +68,18 @@
                 type="button"
                 :data-testid="`duplicate-dismiss-${candidate.other_playlist_id}`"
                 :disabled="busy"
+                :aria-label="formatActionLabel(dismissLabel(candidate), candidate.other_playlist_name)"
                 class="btn btn--secondary btn--compact"
                 @click="emit('decide', candidate.other_playlist_id, 'dismiss')"
               >
-                {{ candidate.status === 'merged' ? 'Separate' : 'Not a duplicate' }}
+                {{ dismissLabel(candidate) }}
               </button>
               <button
                 v-if="candidate.status !== 'merged'"
                 type="button"
                 :data-testid="`duplicate-merge-${candidate.other_playlist_id}`"
                 :disabled="busy"
+                :aria-label="formatActionLabel('Merge', candidate.other_playlist_name)"
                 class="btn btn--primary btn--compact"
                 @click="emit('decide', candidate.other_playlist_id, 'merge')"
               >
@@ -94,6 +96,7 @@ import BaseModal from '@/components/ui/BaseModal.vue'
 import EmptyState from '@/components/ui/EmptyState.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
 import { ICONS } from '@/design/icons'
+import { formatActionLabel } from '@/utils/actionLabel'
 import type {
   PlaylistDuplicateCandidate,
   PlaylistDuplicateDecision,
@@ -121,5 +124,9 @@ function sourceLabel(candidate: PlaylistDuplicateCandidate): string {
 
 function trackLabel(track: PlaylistDuplicateDiffTrack): string {
   return track.artist_name ? `${track.title} — ${track.artist_name}` : track.title
+}
+
+function dismissLabel(candidate: PlaylistDuplicateCandidate): string {
+  return candidate.status === 'merged' ? 'Separate' : 'Not a duplicate'
 }
 </script>

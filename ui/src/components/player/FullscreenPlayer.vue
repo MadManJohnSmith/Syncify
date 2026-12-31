@@ -635,7 +635,7 @@
                           class="btn btn--secondary btn--compact target-min text-xs shrink-0"
                           data-testid="queue-row-retry"
                           title="Retry loading track"
-                          aria-label="Retry loading track"
+                          :aria-label="formatActionLabel('Retry', row.track?.title)"
                           @click.stop="playEntryNow(row.entry.entryId)"
                         >
                           <AppIcon :name="ICONS.sync.retry" size="xs" />
@@ -655,7 +655,7 @@
                           type="button"
                           class="btn btn--ghost btn--icon target-min shrink-0"
                           title="Remove from queue"
-                          aria-label="Remove from queue"
+                          :aria-label="formatActionLabel('Remove from queue', row.track?.title)"
                           @click.stop="removeEntry(row.entry.entryId)"
                         >
                           <AppIcon :name="ICONS.nav.close" size="sm" />
@@ -1053,6 +1053,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatServiceName } from '@/utils/serviceMetadata'
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRouter } from 'vue-router'

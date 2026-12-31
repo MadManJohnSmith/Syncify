@@ -382,7 +382,7 @@
                     type="button"
                     class="btn btn--ghost btn--compact target-min p-2 rounded-full text-ink-2 hover:text-accent-ink"
                     title="Download Track"
-                    aria-label="Download Track"
+                    :aria-label="formatActionLabel('Download Track', track.title)"
                     @click="downloadTrack(track.id, track.title)"
                   >
                     <AppIcon :name="ICONS.nav.downloads" size="md" />
@@ -407,6 +407,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatActionLabel } from '@/utils/actionLabel'
 import { formatActionError } from '@/composables/useActionError'
 import SkeletonRows from '@/components/ui/SkeletonRows.vue'
 import { formatAlbumTrackCount } from '@/utils/albumTrackCount'

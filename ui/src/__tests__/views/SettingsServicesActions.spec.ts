@@ -231,10 +231,10 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
     const wrapper = await mountView()
     const active = wrapper.get('[data-testid="settings-account-row-10"]')
     expect(active.text()).toContain('Active')
-    expect(active.find('[aria-label="Use this account"]').exists()).toBe(false)
+    expect(active.find('[aria-label^="Use this account"]').exists()).toBe(false)
     const other = wrapper.get('[data-testid="settings-account-row-11"]')
     for (const label of ['Use this account', 'Disconnect', 'Remove account']) {
-      const button = other.get(`button[aria-label="${label}"]`)
+      const button = other.get(`button[aria-label="${label} Second"]`)
       expect(button.attributes('title')).toBe(label)
       // Icon only: the visible text is never split over two lines.
       expect(button.text().replace(/\s+/g, '')).toMatch(/^[a-z_]+$/)
@@ -246,15 +246,15 @@ describe('SettingsServices — tarjeta de servicio ordenada (#790)', () => {
     const wrapper = await mountView()
     const row = wrapper.get('[data-testid="settings-account-row-11"]')
 
-    await row.get('button[aria-label="Use this account"]').trigger('click')
+    await row.get('button[aria-label="Use this account Second"]').trigger('click')
     await flushPromises()
     expect(calls.find(c => c.command === 'set_active_account')?.args).toEqual({ accountId: 11 })
 
-    await row.get('button[aria-label="Disconnect"]').trigger('click')
+    await row.get('button[aria-label="Disconnect Second"]').trigger('click')
     await flushPromises()
     expect(calls.find(c => c.command === 'logout_service')?.args).toEqual({ service: 'qobuz', accountId: 11 })
 
-    await row.get('button[aria-label="Remove account"]').trigger('click')
+    await row.get('button[aria-label="Remove account Second"]').trigger('click')
     await flushPromises()
     document.body.querySelector<HTMLElement>('[data-testid="settings-remove-account-confirm"]')!.click()
     await flushPromises()
