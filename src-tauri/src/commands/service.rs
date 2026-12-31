@@ -2701,8 +2701,19 @@ pub(crate) struct AppleMusicImportProgress {
 /// another service under a different title. The fallback must therefore look up
 /// by ISRC, which is the cross-service identity, before the exact title lookup;
 /// the old title+ISRC filter silently dropped those songs as `track_id = 0`.
+#[cfg(test)]
 async fn resolve_apple_music_track_id(
     db: &DbPool,
+    title: &str,
+    duration_ms: i64,
+    isrc: Option<&str>,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {e}"))?;
+    resolve_apple_music_track_id_conn(&mut conn, title, duration_ms, isrc).await
+}
+
+async fn resolve_apple_music_track_id_conn(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     duration_ms: i64,
     isrc: Option<&str>,
@@ -2716,7 +2727,7 @@ async fn resolve_apple_music_track_id(
     .bind(title)
     .bind(duration_ms)
     .bind(isrc)
-    .fetch_optional(db)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|e| format!("DB error: {e}"))?
     {
@@ -2727,7 +2738,7 @@ async fn resolve_apple_music_track_id(
         if let Some((track_id,)) =
             sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ? LIMIT 1")
                 .bind(isrc)
-                .fetch_optional(db)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(|e| format!("DB error: {e}"))?
         {
@@ -2742,7 +2753,7 @@ async fn resolve_apple_music_track_id(
         sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE title = ? AND isrc IS ? LIMIT 1")
             .bind(title)
             .bind(isrc)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| format!("DB error: {e}"))?
             .map(|(id,)| id)
@@ -2871,236 +2882,260 @@ async fn run_apple_music_library_import_for_account(
                 }
             };
 
-            for track in &tracks {
-                if let Some(ref attrs) = track.attributes {
-                    tracing::info!(
-                        "Processing track: {} by {} (ISRC: {:?})",
-                        &attrs.name,
-                        &attrs.artist_name,
-                        &attrs.isrc
-                    );
+            let outcomes = crate::sync::batch::run_chunked_immediate_tx(
+                db,
+                "apple_music_library_import",
+                crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                &client,
+                &tracks,
+                |conn, client, _idx, track| {
+                    Box::pin(async move {
+                        let Some(ref attrs) = track.attributes else {
+                            tracing::warn!("Track missing attributes: {:?}", track.id);
+                            return Ok(None);
+                        };
+                        tracing::info!(
+                            "Processing track: {} by {} (ISRC: {:?})",
+                            &attrs.name,
+                            &attrs.artist_name,
+                            &attrs.isrc
+                        );
 
-                    // Get or create artist
-                    let artist_id = client.get_or_create_artist(db, &attrs.artist_name).await?;
-                    tracing::debug!("Artist ID for {}: {}", &attrs.artist_name, artist_id);
+                        // Get or create artist
+                        let artist_id = client
+                            .get_or_create_artist_conn(conn, &attrs.artist_name)
+                            .await?;
+                        tracing::debug!("Artist ID for {}: {}", &attrs.artist_name, artist_id);
 
-                    // Get or create album so the song keeps its album identity even
-                    // before the album expansion pass runs.
-                    let apple_album_name = attrs
-                        .album_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty());
-                    let apple_album_id = if let Some(album_name) = apple_album_name {
-                        Some(
-                            client
-                                .get_or_create_album(db, album_name, artist_id)
-                                .await?,
-                        )
-                    } else {
-                        None
-                    };
+                        // Get or create album so the song keeps its album identity even
+                        // before the album expansion pass runs.
+                        let apple_album_name = attrs
+                            .album_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty());
+                        let apple_album_id = if let Some(album_name) = apple_album_name {
+                            Some(
+                                client
+                                    .get_or_create_album_conn(conn, album_name, artist_id)
+                                    .await?,
+                            )
+                        } else {
+                            None
+                        };
 
-                    // Create/update track. Reuses the canonical row by ISRC when
-                    // another service already owns that recording.
-                    let duration_ms = attrs.duration_in_millis.unwrap_or(0);
-                    let track_id = resolve_apple_music_track_id(
-                        db,
-                        &attrs.name,
-                        duration_ms,
-                        attrs.isrc.as_deref(),
-                    )
-                    .await?;
-                    tracing::debug!("Resolved Apple Music track ID: {}", track_id);
-
-                    if track_id == 0 {
-                        tracing::warn!("Skipping track with ID 0: {}", &attrs.name);
-                        skipped += 1;
-                        summary.songs_seen += 1;
-                        processed_total += 1;
-                        on_progress(AppleMusicImportProgress {
-                            phase: AppleMusicImportPhase::ImportingFavoriteTracks,
-                            current: summary.songs_seen.max(0) as u64,
-                            total: reported_total,
-                            imported: imported.max(0) as u64,
-                            processed_total,
-                            message: format!(
-                                "Importing Apple Music favorites ({}/{})",
-                                summary.songs_seen,
-                                reported_total
-                                    .map(|total| total.to_string())
-                                    .unwrap_or_else(|| "?".to_string())
-                            ),
-                        });
-                        continue;
-                    }
-
-                    // Beta #42/#43: el álbum que trae Apple Music queda con la pista,
-                    // propia o ligada, en vez de quedarse vacío.
-                    if let Some(album_db_id) = apple_album_id {
-                        crate::services::orphan_albums::settle_imported_track_album(
-                            db,
-                            track_id,
-                            album_db_id,
-                            false,
+                        // Create/update track. Reuses the canonical row by ISRC when
+                        // another service already owns that recording.
+                        let duration_ms = attrs.duration_in_millis.unwrap_or(0);
+                        let track_id = resolve_apple_music_track_id_conn(
+                            conn,
+                            &attrs.name,
+                            duration_ms,
+                            attrs.isrc.as_deref(),
                         )
                         .await?;
-                    }
+                        tracing::debug!("Resolved Apple Music track ID: {}", track_id);
 
-                    // Do not steal the Apple Music source slot from another edition
-                    // that already owns it (neither by track nor by provider item).
-                    let existing_apple_source: Option<String> = sqlx::query_scalar(
-                        "SELECT service_track_id FROM track_sources WHERE track_id = ? AND service_id = ?",
-                    )
-                    .bind(track_id)
-                    .bind(apple_service_id)
-                    .fetch_optional(db)
-                    .await
-                    .map_err(|e| format!("DB error: {e}"))?;
-                    let source_track_id = track.source_track_id();
-                    // Un id de biblioteca (`i.…`, puesto por la reparación de datos o
-                    // por una importación sin id de catálogo) cede ante el de
-                    // catálogo; nunca al revés.
-                    let source_slot_conflict =
-                        existing_apple_source.as_deref().is_some_and(|item| {
-                            item != source_track_id
-                                && (!item.starts_with("i.") || source_track_id.starts_with("i."))
-                        });
+                        if track_id == 0 {
+                            tracing::warn!("Skipping track with ID 0: {}", &attrs.name);
+                            return Ok(Some(false));
+                        }
 
-                    let existing_item_owner: Option<i64> = sqlx::query_scalar(
-                        "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ?",
-                    )
-                    .bind(apple_service_id)
-                    .bind(source_track_id)
-                    .fetch_optional(db)
-                    .await
-                    .map_err(|e| format!("DB error: {e}"))?;
-                    let item_owner_conflict =
-                        existing_item_owner.is_some_and(|owner| owner != track_id);
+                        // Beta #42/#43: el álbum que trae Apple Music queda con la pista,
+                        // propia o ligada, en vez de quedarse vacío.
+                        if let Some(album_db_id) = apple_album_id {
+                            crate::services::orphan_albums::settle_imported_track_album_conn(
+                                conn,
+                                track_id,
+                                album_db_id,
+                                false,
+                            )
+                            .await?;
+                        }
 
-                    if source_slot_conflict {
-                        tracing::warn!(
-                            "Apple Music item {} resolves to track {} but that track already has Apple Music source {}; keeping the existing source",
-                            track.id,
-                            track_id,
-                            existing_apple_source.as_deref().unwrap_or("<unknown>")
-                        );
-                    }
-                    if item_owner_conflict {
-                        tracing::warn!(
-                            "Apple Music item {} is already linked to track {:?}; not moving its source to track {}",
-                            track.id,
-                            existing_item_owner,
-                            track_id
-                        );
-                    }
-
-                    // Add track-artist relation
-                    let _ = crate::db::write_or_log(
-                        "run_apple_music_library_import",
-                        sqlx::query(
-                            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                        // Do not steal the Apple Music source slot from another edition
+                        // that already owns it (neither by track nor by provider item).
+                        let existing_apple_source: Option<String> = sqlx::query_scalar(
+                            "SELECT service_track_id FROM track_sources WHERE track_id = ? AND service_id = ?",
                         )
                         .bind(track_id)
-                        .bind(artist_id)
-                        .execute(db),
-                    )
-                    .await;
+                        .bind(apple_service_id)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(|e| format!("DB error: {e}"))?;
+                        let source_track_id = track.source_track_id();
+                        // Un id de biblioteca (`i.…`, puesto por la reparación de datos o
+                        // por una importación sin id de catálogo) cede ante el de
+                        // catálogo; nunca al revés.
+                        let source_slot_conflict =
+                            existing_apple_source.as_deref().is_some_and(|item| {
+                                item != source_track_id
+                                    && (!item.starts_with("i.") || source_track_id.starts_with("i."))
+                            });
 
-                    // Add to library entry (TASK-108: normalized added_at, heals 1970/NULL)
-                    let safe_added_at = crate::services::import_pagination::normalize_added_at(
-                        attrs.date_added.as_deref(),
-                    );
-                    let result = sqlx::query(
-                    r#"
-                    INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
-                    VALUES (?, ?, 1, 0, ?)
-                    ON CONFLICT(account_id, track_id) DO UPDATE SET
-                        is_liked = 1,
-                        added_at = CASE
-                            WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
-                            ELSE library_entries.added_at
-                        END
-                    "#
-                )
-                .bind(account_id)
-                .bind(track_id)
-                .bind(&safe_added_at)
-                .execute(db)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?;
+                        let existing_item_owner: Option<i64> = sqlx::query_scalar(
+                            "SELECT track_id FROM track_sources WHERE service_id = ? AND service_track_id = ?",
+                        )
+                        .bind(apple_service_id)
+                        .bind(source_track_id)
+                        .fetch_optional(&mut *conn)
+                        .await
+                        .map_err(|e| format!("DB error: {e}"))?;
+                        let item_owner_conflict =
+                            existing_item_owner.is_some_and(|owner| owner != track_id);
 
-                    if result.rows_affected() > 0 {
+                        if source_slot_conflict {
+                            tracing::warn!(
+                                "Apple Music item {} resolves to track {} but that track already has Apple Music source {}; keeping the existing source",
+                                track.id,
+                                track_id,
+                                existing_apple_source.as_deref().unwrap_or("<unknown>")
+                            );
+                        }
+                        if item_owner_conflict {
+                            tracing::warn!(
+                                "Apple Music item {} is already linked to track {:?}; not moving its source to track {}",
+                                track.id,
+                                existing_item_owner,
+                                track_id
+                            );
+                        }
+
+                        // Add track-artist relation
+                        let _ = crate::db::write_or_log(
+                            "run_apple_music_library_import",
+                            sqlx::query(
+                                "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                            )
+                            .bind(track_id)
+                            .bind(artist_id)
+                            .execute(&mut *conn),
+                        )
+                        .await;
+
+                        // Add to library entry (TASK-108: normalized added_at, heals 1970/NULL)
+                        let safe_added_at =
+                            crate::services::import_pagination::normalize_added_at(
+                                attrs.date_added.as_deref(),
+                            );
+                        let result = sqlx::query(
+                            r#"
+                            INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
+                            VALUES (?, ?, 1, 0, ?)
+                            ON CONFLICT(account_id, track_id) DO UPDATE SET
+                                is_liked = 1,
+                                added_at = CASE
+                                    WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
+                                    ELSE library_entries.added_at
+                                END
+                            "#,
+                        )
+                        .bind(account_id)
+                        .bind(track_id)
+                        .bind(&safe_added_at)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| format!("DB error: {}", e))?;
+
+                        let was_imported = result.rows_affected() > 0;
+                        if was_imported {
+                            tracing::info!("Imported track: {} (ID: {})", &attrs.name, track_id);
+                        } else {
+                            tracing::info!(
+                                "Track already in library: {} (ID: {})",
+                                &attrs.name,
+                                track_id
+                            );
+                        }
+
+                        // L00 (#97): la pertenencia conserva el id de BIBLIOTECA
+                        // (`track.id`); el id de catálogo es la identidad descargable
+                        // y vive en `track_sources`, no aquí.
+                        let _ = crate::db::write_or_log(
+                            "run_apple_music_library_import",
+                            crate::services::library_membership::insert_membership(
+                                &mut *conn,
+                                &crate::services::library_membership::MembershipWrite {
+                                    account_id,
+                                    track_id,
+                                    collection:
+                                        crate::services::library_membership::MembershipCollection::Favorite,
+                                    collection_id: None,
+                                    provider_item: Some(track.id.clone()),
+                                    added_at: attrs.date_added.clone(),
+                                },
+                            ),
+                        )
+                        .await;
+                        let _ = crate::db::write_or_log(
+                            "run_apple_music_library_import",
+                            crate::services::library_membership::refresh_track_library_added_at(
+                                &mut *conn,
+                                track_id,
+                            ),
+                        )
+                        .await;
+
+                        // Add track source, unless another edition already owns this
+                        // Apple Music item or this track's Apple Music slot.
+                        if !source_slot_conflict && !item_owner_conflict {
+                            if let Err(e) = sqlx::query(
+                                "INSERT OR REPLACE INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, bitrate, quality_score, available) VALUES (?, ?, ?, 'AAC', 16, 44100, 256, NULL, 1)",
+                            )
+                            .bind(track_id)
+                            .bind(apple_service_id)
+                            .bind(source_track_id)
+                            .execute(&mut *conn)
+                            .await
+                            {
+                                tracing::warn!(
+                                    "Apple Music track source persistence failed for {}: {}",
+                                    track.id,
+                                    e
+                                );
+                            }
+                        }
+
+                        Ok(Some(was_imported))
+                    })
+                },
+            )
+            .await?;
+
+            for (track, outcome) in tracks.iter().zip(outcomes.into_iter()) {
+                match outcome {
+                    Ok(Some(true)) => {
                         imported += 1;
-                        tracing::info!("Imported track: {} (ID: {})", &attrs.name, track_id);
-                    } else {
-                        skipped += 1;
-                        tracing::info!(
-                            "Track already in library: {} (ID: {})",
-                            &attrs.name,
-                            track_id
-                        );
                     }
-
-                    // L00 (#97): la pertenencia conserva el id de BIBLIOTECA
-                    // (`track.id`); el id de catálogo es la identidad descargable
-                    // y vive en `track_sources`, no aquí.
-                    let _ = crate::db::write_or_log(
-                    "run_apple_music_library_import",
-                    crate::services::library_membership::record_membership(
-                        db,
-                        &crate::services::library_membership::MembershipWrite {
-                            account_id,
-                            track_id,
-                            collection:
-                                crate::services::library_membership::MembershipCollection::Favorite,
-                            collection_id: None,
-                            provider_item: Some(track.id.clone()),
-                            added_at: attrs.date_added.clone(),
-                        },
-                    ),
-                )
-                .await;
-
-                    // Add track source, unless another edition already owns this
-                    // Apple Music item or this track's Apple Music slot.
-                    if !source_slot_conflict && !item_owner_conflict {
-                        if let Err(e) = sqlx::query(
-                        "INSERT OR REPLACE INTO track_sources (track_id, service_id, service_track_id, format, bit_depth, sample_rate, bitrate, quality_score, available) VALUES (?, ?, ?, 'AAC', 16, 44100, 256, NULL, 1)"
-                    )
-                    .bind(track_id)
-                    .bind(apple_service_id)
-                    .bind(source_track_id)
-                    .execute(db)
-                    .await
-                    {
+                    Ok(Some(false)) => {
+                        skipped += 1;
+                    }
+                    Ok(None) => continue,
+                    Err(e) => {
                         tracing::warn!(
-                            "Apple Music track source persistence failed for {}: {}",
+                            "Apple Music: Failed to import favorite track {}: {}",
                             track.id,
                             e
                         );
+                        skipped += 1;
                     }
-                    }
-
-                    summary.songs_seen += 1;
-                    processed_total += 1;
-                    on_progress(AppleMusicImportProgress {
-                        phase: AppleMusicImportPhase::ImportingFavoriteTracks,
-                        current: summary.songs_seen.max(0) as u64,
-                        total: reported_total,
-                        imported: imported.max(0) as u64,
-                        processed_total,
-                        message: format!(
-                            "Importing Apple Music favorites ({}/{})",
-                            summary.songs_seen,
-                            reported_total
-                                .map(|total| total.to_string())
-                                .unwrap_or_else(|| "?".to_string())
-                        ),
-                    });
-                } else {
-                    tracing::warn!("Track missing attributes: {:?}", track.id);
                 }
+                summary.songs_seen += 1;
+                processed_total += 1;
+                on_progress(AppleMusicImportProgress {
+                    phase: AppleMusicImportPhase::ImportingFavoriteTracks,
+                    current: summary.songs_seen.max(0) as u64,
+                    total: reported_total,
+                    imported: imported.max(0) as u64,
+                    processed_total,
+                    message: format!(
+                        "Importing Apple Music favorites ({}/{})",
+                        summary.songs_seen,
+                        reported_total
+                            .map(|total| total.to_string())
+                            .unwrap_or_else(|| "?".to_string())
+                    ),
+                });
             }
 
             let next_decision = crate::services::import_pagination::next_apple_music_offset(
@@ -4849,36 +4884,67 @@ async fn sync_deezer_arm<E: SyncProgressEmitter>(
             if artists.is_empty() {
                 break;
             }
-            for (artist_provider_id, artist_name) in &artists {
-                if let Ok(artist_db_id) = client.get_or_create_artist(db, artist_name).await {
-                    let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
-                        .bind(artist_db_id)
-                        .execute(db)).await;
-                    // L00 (#97): pertenencia de la colección artista para
-                    // las pistas ya conocidas del artista (todos los roles).
-                    let _ = crate::db::write_or_log(
-                        "perform_sync_service_with_emitter_inner",
-                        crate::services::library_membership::record_artist_memberships(
-                            db,
-                            account_id,
-                            artist_db_id,
-                            Some(artist_provider_id.as_str()),
-                        ),
-                    )
-                    .await;
-                    // #887: artista seguido de esta cuenta, para la migración.
-                    let _ = crate::db::write_or_log(
-                        "perform_sync_service_with_emitter_inner",
-                        crate::services::favorite_collections::record_favorite_artist(
-                            db,
-                            account_id,
-                            deezer_service_id,
-                            artist_provider_id,
-                            artist_name,
-                        ),
-                    )
-                    .await;
-                    arm.favorite_artists_total += 1;
+            if let Ok(outcomes) = crate::sync::batch::run_chunked_immediate_tx(
+                db,
+                "deezer_favorite_artists",
+                crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                &(),
+                &artists,
+                |conn, _, _idx, (artist_provider_id, artist_name)| {
+                    Box::pin(async move {
+                        if let Ok(artist_db_id) =
+                            crate::services::catalog_upsert::get_or_create_artist_conn(
+                                conn,
+                                artist_name,
+                                crate::services::catalog_upsert::ArtistUpsertOptions::DEEZER,
+                            )
+                            .await
+                        {
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                sqlx::query(
+                                    "UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?",
+                                )
+                                .bind(artist_db_id)
+                                .execute(&mut *conn),
+                            )
+                            .await;
+                            // L00 (#97): pertenencia de la colección artista para
+                            // las pistas ya conocidas del artista (todos los roles).
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::library_membership::record_artist_memberships_conn(
+                                    conn,
+                                    account_id,
+                                    artist_db_id,
+                                    Some(artist_provider_id.as_str()),
+                                ),
+                            )
+                            .await;
+                            // #887: artista seguido de esta cuenta, para la migración.
+                            let _ = crate::db::write_or_log(
+                                "perform_sync_service_with_emitter_inner",
+                                crate::services::favorite_collections::record_favorite_artist_conn(
+                                    conn,
+                                    account_id,
+                                    deezer_service_id,
+                                    artist_provider_id,
+                                    artist_name,
+                                ),
+                            )
+                            .await;
+                            return Ok(true);
+                        }
+                        Ok(false)
+                    })
+                },
+            )
+            .await
+            {
+                for outcome in outcomes {
+                    if matches!(outcome, Ok(true)) {
+                        arm.favorite_artists_total += 1;
+                    }
                 }
             }
             match crate::services::import_pagination::next_offset(
@@ -5546,10 +5612,32 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        for favorited_album_id in &favorited_album_ids {
-                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
-                                .bind(favorited_album_id)
-                                .execute(db)).await;
+                        let favorited_album_ids_vec: Vec<i64> =
+                            favorited_album_ids.iter().copied().collect();
+                        for chunk in favorited_album_ids_vec
+                            .chunks(crate::sync::batch::ENRICHMENT_CHUNK_SIZE)
+                        {
+                            let _ = crate::sync::batch::run_immediate_tx_with_retry(
+                                db,
+                                "spotify_favorite_albums_flag",
+                                chunk,
+                                |conn, chunk| {
+                                    Box::pin(async move {
+                                        for favorited_album_id in chunk {
+                                            let _ = crate::db::write_or_log(
+                                                "perform_sync_service_with_emitter_inner",
+                                                sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                                    .bind(favorited_album_id)
+                                                    .execute(&mut *conn),
+                                            )
+                                            .await;
+                                        }
+                                        Ok(())
+                                    })
+                                },
+                            )
+                            .await;
+                            tokio::task::yield_now().await;
                         }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
@@ -6069,41 +6157,65 @@ async fn sync_spotify_arm<E: SyncProgressEmitter>(
                 Ok(resp) => {
                     arm.api_fetch_ms += t_api.elapsed().as_millis() as u64;
                     let page_len = resp.artists.items.len();
-                    for art in &resp.artists.items {
-                        arm.favorite_artists_total += 1;
-                        let t_pers = std::time::Instant::now();
-                        if let Ok(aid) = client.get_or_create_artist(db, &art.name).await {
-                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), spotify_id = COALESCE(spotify_id, ?) WHERE id = ?")
-                                .bind(&art.id)
-                                .bind(aid)
-                                .execute(db)).await;
-                            // L00 (#97): pertenencia de la colección artista
-                            // para las pistas ya conocidas del artista.
-                            let _ = crate::db::write_or_log(
-                                "perform_sync_service_with_emitter_inner",
-                                crate::services::library_membership::record_artist_memberships(
-                                    db,
-                                    account_id,
-                                    aid,
-                                    Some(&art.id),
-                                ),
-                            )
-                            .await;
-                            // #887: artista seguido de esta cuenta, para la migración.
-                            let _ = crate::db::write_or_log(
-                                "perform_sync_service_with_emitter_inner",
-                                crate::services::favorite_collections::record_favorite_artist(
-                                    db,
-                                    account_id,
-                                    spotify_service_id,
-                                    &art.id,
-                                    &art.name,
-                                ),
-                            )
-                            .await;
-                        }
-                        arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
-                    }
+                    let t_pers = std::time::Instant::now();
+                    arm.favorite_artists_total += page_len as u64;
+                    let _ = crate::sync::batch::run_chunked_immediate_tx(
+                        db,
+                        "spotify_favorite_artists",
+                        crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                        &(),
+                        &resp.artists.items,
+                        |conn, _, _idx, art| {
+                            Box::pin(async move {
+                                if let Ok(aid) =
+                                    crate::services::catalog_upsert::get_or_create_artist_conn(
+                                        conn,
+                                        &art.name,
+                                        crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                                    )
+                                    .await
+                                {
+                                    let _ = crate::db::write_or_log(
+                                        "perform_sync_service_with_emitter_inner",
+                                        sqlx::query(
+                                            "UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), spotify_id = COALESCE(spotify_id, ?) WHERE id = ?",
+                                        )
+                                        .bind(&art.id)
+                                        .bind(aid)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+                                    // L00 (#97): pertenencia de la colección artista
+                                    // para las pistas ya conocidas del artista.
+                                    let _ = crate::db::write_or_log(
+                                        "perform_sync_service_with_emitter_inner",
+                                        crate::services::library_membership::record_artist_memberships_conn(
+                                            conn,
+                                            account_id,
+                                            aid,
+                                            Some(&art.id),
+                                        ),
+                                    )
+                                    .await;
+                                    // #887: artista seguido de esta cuenta, para la migración.
+                                    let _ = crate::db::write_or_log(
+                                        "perform_sync_service_with_emitter_inner",
+                                        crate::services::favorite_collections::record_favorite_artist_conn(
+                                            conn,
+                                            account_id,
+                                            spotify_service_id,
+                                            &art.id,
+                                            &art.name,
+                                        ),
+                                    )
+                                    .await;
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .await;
+                    arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     // Cursor semantics via the shared S187/S189 policy:
                     // declared total wins over page length; without a
                     // total, only a full page with a cursor continues.
@@ -7391,45 +7503,69 @@ async fn sync_tidal_arm<E: SyncProgressEmitter>(
                     if page.items.is_empty() {
                         break;
                     }
-                    for item in &page.items {
-                        arm.favorite_artists_total += 1;
-                        let art = &item.item;
-                        let t_pers = std::time::Instant::now();
-                        if let Ok(aid) = client.get_or_create_artist(db, &art.name).await {
-                            let tidal_id_str = art.id.map(|id| id.to_string());
-                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), tidal_id = COALESCE(tidal_id, ?) WHERE id = ?")
-                                .bind(tidal_id_str.as_deref())
-                                .bind(aid)
-                                .execute(db)).await;
-                            // L00 (#97): pertenencia de la colección artista
-                            // para las pistas ya conocidas del artista.
-                            let _ = crate::db::write_or_log(
-                                "perform_sync_service_with_emitter_inner",
-                                crate::services::library_membership::record_artist_memberships(
-                                    db,
-                                    account_id,
-                                    aid,
-                                    tidal_id_str.as_deref(),
-                                ),
-                            )
-                            .await;
-                            // #887: artista seguido de esta cuenta, para la migración.
-                            if let Some(ref tid) = tidal_id_str {
-                                let _ = crate::db::write_or_log(
-                                    "perform_sync_service_with_emitter_inner",
-                                    crate::services::favorite_collections::record_favorite_artist(
-                                        db,
-                                        account_id,
-                                        tidal_service_id,
-                                        tid,
+                    let t_pers = std::time::Instant::now();
+                    arm.favorite_artists_total += page.items.len() as u64;
+                    let _ = crate::sync::batch::run_chunked_immediate_tx(
+                        db,
+                        "tidal_favorite_artists",
+                        crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                        &(),
+                        &page.items,
+                        |conn, _, _idx, item| {
+                            Box::pin(async move {
+                                let art = &item.item;
+                                if let Ok(aid) =
+                                    crate::services::catalog_upsert::get_or_create_artist_conn(
+                                        conn,
                                         &art.name,
-                                    ),
-                                )
-                                .await;
-                            }
-                        }
-                        arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
-                    }
+                                        crate::services::catalog_upsert::ArtistUpsertOptions::TIDAL,
+                                    )
+                                    .await
+                                {
+                                    let tidal_id_str = art.id.map(|id| id.to_string());
+                                    let _ = crate::db::write_or_log(
+                                        "perform_sync_service_with_emitter_inner",
+                                        sqlx::query(
+                                            "UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), tidal_id = COALESCE(tidal_id, ?) WHERE id = ?",
+                                        )
+                                        .bind(tidal_id_str.as_deref())
+                                        .bind(aid)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+                                    // L00 (#97): pertenencia de la colección artista
+                                    // para las pistas ya conocidas del artista.
+                                    let _ = crate::db::write_or_log(
+                                        "perform_sync_service_with_emitter_inner",
+                                        crate::services::library_membership::record_artist_memberships_conn(
+                                            conn,
+                                            account_id,
+                                            aid,
+                                            tidal_id_str.as_deref(),
+                                        ),
+                                    )
+                                    .await;
+                                    // #887: artista seguido de esta cuenta, para la migración.
+                                    if let Some(ref tid) = tidal_id_str {
+                                        let _ = crate::db::write_or_log(
+                                            "perform_sync_service_with_emitter_inner",
+                                            crate::services::favorite_collections::record_favorite_artist_conn(
+                                                conn,
+                                                account_id,
+                                                tidal_service_id,
+                                                tid,
+                                                &art.name,
+                                            ),
+                                        )
+                                        .await;
+                                    }
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .await;
+                    arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     // S187: advance by the REAL page length; short pages continue.
                     offset += page.items.len() as i32;
                     if !crate::services::tidal::should_continue_tidal_pagination(
@@ -8173,10 +8309,32 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
 
                         // Mark album as favorite
                         let t_pers = std::time::Instant::now();
-                        for favorited_album_id in &favorited_album_ids {
-                            let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
-                                .bind(favorited_album_id)
-                                .execute(db)).await;
+                        let favorited_album_ids_vec: Vec<i64> =
+                            favorited_album_ids.iter().copied().collect();
+                        for chunk in favorited_album_ids_vec
+                            .chunks(crate::sync::batch::ENRICHMENT_CHUNK_SIZE)
+                        {
+                            let _ = crate::sync::batch::run_immediate_tx_with_retry(
+                                db,
+                                "qobuz_favorite_albums_flag",
+                                chunk,
+                                |conn, chunk| {
+                                    Box::pin(async move {
+                                        for favorited_album_id in chunk {
+                                            let _ = crate::db::write_or_log(
+                                                "perform_sync_service_with_emitter_inner",
+                                                sqlx::query("UPDATE albums SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP) WHERE id = ?")
+                                                    .bind(favorited_album_id)
+                                                    .execute(&mut *conn),
+                                            )
+                                            .await;
+                                        }
+                                        Ok(())
+                                    })
+                                },
+                            )
+                            .await;
+                            tokio::task::yield_now().await;
                         }
                         arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
                     }
@@ -8908,7 +9066,69 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                     if page.artists.items.is_empty() {
                         break;
                     }
-                    for art in &page.artists.items {
+                    let t_pers = std::time::Instant::now();
+                    let _ = crate::sync::batch::run_chunked_immediate_tx(
+                        db,
+                        "qobuz_favorite_artists",
+                        crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                        &(),
+                        &page.artists.items,
+                        |conn, _, _idx, art| {
+                            Box::pin(async move {
+                                if let Some(ref name) = art.name {
+                                    if let Ok(aid) =
+                                        crate::services::catalog_upsert::get_or_create_artist_conn(
+                                            conn,
+                                            name,
+                                            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+                                        )
+                                        .await
+                                    {
+                                        let qobuz_artist_id = art.id.as_ref().map(|id| id.to_string());
+                                        let _ = crate::db::write_or_log(
+                                            "perform_sync_service_with_emitter_inner",
+                                            sqlx::query(
+                                                "UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), qobuz_id = COALESCE(qobuz_id, ?) WHERE id = ?",
+                                            )
+                                            .bind(qobuz_artist_id.as_deref())
+                                            .bind(aid)
+                                            .execute(&mut *conn),
+                                        )
+                                        .await;
+                                        // L00 (#97): pertenencia de la colección
+                                        // artista para las pistas ya conocidas del
+                                        // artista, con el ítem del proveedor.
+                                        let _ = crate::db::write_or_log(
+                                            "perform_sync_service_with_emitter_inner",
+                                            crate::services::library_membership::record_artist_memberships_conn(
+                                                conn,
+                                                account_id,
+                                                aid,
+                                                qobuz_artist_id.as_deref(),
+                                            ),
+                                        )
+                                        .await;
+                                        // #887: artista seguido de esta cuenta, para la migración.
+                                        let _ = crate::db::write_or_log(
+                                            "perform_sync_service_with_emitter_inner",
+                                            crate::services::favorite_collections::record_favorite_artist_conn(
+                                                conn,
+                                                account_id,
+                                                qobuz_service_id,
+                                                qobuz_artist_id.as_deref().unwrap_or_default(),
+                                                name,
+                                            ),
+                                        )
+                                        .await;
+                                    }
+                                }
+                                Ok(())
+                            })
+                        },
+                    )
+                    .await;
+                    arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
+                    for _ in &page.artists.items {
                         arm.favorite_artists_total += 1;
                         emit(SyncProgressEvent::running(
                             &service_normalized,
@@ -8923,45 +9143,6 @@ async fn sync_qobuz_arm<E: SyncProgressEmitter>(
                             arm.imported_tracks_total,
                             arm.favorite_tracks_total,
                         ));
-                        if let Some(ref name) = art.name {
-                            let t_pers = std::time::Instant::now();
-                            if let Ok(aid) = client.get_or_create_artist(db, name).await {
-                                let _ = crate::db::write_or_log("perform_sync_service_with_emitter_inner", sqlx::query("UPDATE artists SET is_favorite = 1, favorite_at = COALESCE(favorite_at, CURRENT_TIMESTAMP), qobuz_id = COALESCE(qobuz_id, ?) WHERE id = ?")
-                                    .bind(art.id.as_ref().map(|id| id.to_string()))
-                                    .bind(aid)
-                                    .execute(db)).await;
-                                // L00 (#97): pertenencia de la colección
-                                // artista para las pistas ya conocidas del
-                                // artista, con el ítem del proveedor.
-                                let _ = crate::db::write_or_log(
-                                    "perform_sync_service_with_emitter_inner",
-                                    crate::services::library_membership::record_artist_memberships(
-                                        db,
-                                        account_id,
-                                        aid,
-                                        art.id.as_ref().map(|id| id.to_string()).as_deref(),
-                                    ),
-                                )
-                                .await;
-                                // #887: artista seguido de esta cuenta, para la migración.
-                                let _ = crate::db::write_or_log(
-                                    "perform_sync_service_with_emitter_inner",
-                                    crate::services::favorite_collections::record_favorite_artist(
-                                        db,
-                                        account_id,
-                                        qobuz_service_id,
-                                        art.id
-                                            .as_ref()
-                                            .map(|id| id.to_string())
-                                            .as_deref()
-                                            .unwrap_or_default(),
-                                        name,
-                                    ),
-                                )
-                                .await;
-                            }
-                            arm.persistence_ms += t_pers.elapsed().as_millis() as u64;
-                        }
                     }
                     offset += limit;
                     if page.artists.items.len() < limit as usize {

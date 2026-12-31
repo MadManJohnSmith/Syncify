@@ -131,17 +131,16 @@ pub async fn record_membership(
     tx.commit().await
 }
 
-/// Pertenencias de colección artista: TODAS las pistas ya conocidas del
-/// artista (cualquier rol: «toda aparición es evidencia», ADR-0006 #26),
-/// con el ítem del proveedor que declaró el favorito. Las pistas que el
-/// proveedor no expuso y no están en el catálogo no se inventan.
-pub async fn record_artist_memberships(
-    db: &SqlitePool,
+/// Pertenencias de colección artista dentro de una transacción o conexión
+/// abierta: TODAS las pistas ya conocidas del artista (cualquier rol:
+/// «toda aparición es evidencia», ADR-0006 #26), con el ítem del proveedor
+/// que declaró el favorito.
+pub async fn record_artist_memberships_conn(
+    conn: &mut sqlx::SqliteConnection,
     account_id: i64,
     artist_id: i64,
     provider_artist_id: Option<&str>,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = db.begin().await?;
     sqlx::query(
         "INSERT OR IGNORE INTO library_memberships \
          (account_id, track_id, collection_type, collection_id, provider_item, added_at) \
@@ -153,14 +152,29 @@ pub async fn record_artist_memberships(
     .bind(artist_id)
     .bind(provider_artist_id)
     .bind(artist_id)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     sqlx::query(&format!(
         "UPDATE tracks SET {LIBRARY_ADDED_AT_SET_SQL} \
          WHERE id IN (SELECT track_id FROM track_artists WHERE artist_id = ?)"
     ))
     .bind(artist_id)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
+    Ok(())
+}
+
+/// Pertenencias de colección artista: TODAS las pistas ya conocidas del
+/// artista (cualquier rol: «toda aparición es evidencia», ADR-0006 #26),
+/// con el ítem del proveedor que declaró el favorito. Las pistas que el
+/// proveedor no expuso y no están en el catálogo no se inventan.
+pub async fn record_artist_memberships(
+    db: &SqlitePool,
+    account_id: i64,
+    artist_id: i64,
+    provider_artist_id: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
+    record_artist_memberships_conn(&mut tx, account_id, artist_id, provider_artist_id).await?;
     tx.commit().await
 }
