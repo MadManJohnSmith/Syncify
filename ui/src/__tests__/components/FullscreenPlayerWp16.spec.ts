@@ -312,7 +312,7 @@ describe('FullscreenPlayer output device switcher', () => {
         expect(mockCmd).toHaveBeenCalledWith('player_list_output_devices');
         const popover = el('fullscreen-output-device-popover');
         expect(popover).not.toBeNull();
-        expect(popover.getAttribute('role')).toBe('menu');
+        expect(popover.querySelector('[role="menu"]')).not.toBeNull();
 
         // Pressing Escape inside the open popover closes only the popover, not FullscreenPlayer
         press(popover, 'Escape');

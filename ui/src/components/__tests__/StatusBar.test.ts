@@ -460,7 +460,7 @@ describe('StatusBar (Tinta frame footer)', () => {
     expect(listCalls).toBe(1)
     expect(trigger.attributes('aria-expanded')).toBe('true')
     const popover = wrapper.get('[data-testid="status-bar-output-device-popover"]')
-    expect(popover.attributes('role')).toBe('menu')
+    expect(popover.find('[role="menu"]').exists()).toBe(true)
     expect(popover.classes()).toContain('right-0')
     expect(popover.get('[data-testid="output-option-alsa:usb-dac"]').text()).toContain('Schiit Modi USB DAC')
 

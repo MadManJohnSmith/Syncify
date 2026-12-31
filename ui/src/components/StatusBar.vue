@@ -25,6 +25,7 @@
          It does not announce active downloads: those are checked in DownloadsView. -->
     <div class="relative shrink-0">
       <button
+        ref="syncTriggerRef"
         type="button"
         class="status-section sync-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors shrink-0"
         aria-haspopup="dialog"
@@ -73,6 +74,7 @@
         side="top"
         align="left"
         width="16rem"
+        :return-focus-to="syncTriggerRef"
         class="status-popover z-[160]"
       >
 
@@ -191,6 +193,7 @@ Open Accounts to Sync
            inherits that level instead of creating a new one. -->
       <div class="relative">
         <button
+          ref="networkTriggerRef"
           type="button"
           class="status-section network-status inline-flex items-center gap-2 h-8 px-3 rounded-full border border-transparent hover:border-line-control hover:bg-surface cursor-pointer transition-colors appearance-none bg-transparent text-left"
           @click="toggleNetworkPopover"
@@ -215,6 +218,7 @@ Open Accounts to Sync
           align="center"
           width="18rem"
           :shift="networkPopoverShift()"
+          :return-focus-to="networkTriggerRef"
           class="status-popover z-[160] max-w-[calc(100vw-1.5rem)]"
         >
 
@@ -461,6 +465,7 @@ Open Accounts to Sync
          right-0 inside its wrapper. -->
     <div class="relative hidden sm:inline-flex shrink-0">
       <button
+        ref="storageTriggerRef"
         type="button"
         class="status-section storage-info inline-flex items-center gap-2 h-8 px-3 rounded-full border border-line-control bg-surface hover:border-line-strong cursor-pointer transition-colors shrink-0 appearance-none text-left"
         @click="toggleStoragePopover"
@@ -493,6 +498,7 @@ Open Accounts to Sync
         side="top"
         align="right"
         width="18rem"
+        :return-focus-to="storageTriggerRef"
         class="status-popover z-[160]"
       >
         
@@ -664,6 +670,9 @@ const statusBarEl = ref<HTMLElement | null>(null)
 const syncPopoverId = 'status-bar-sync-popover'
 const networkPopoverId = 'status-bar-network-popover'
 const storagePopoverId = 'status-bar-storage-popover'
+const syncTriggerRef = ref<HTMLButtonElement | null>(null)
+const networkTriggerRef = ref<HTMLButtonElement | null>(null)
+const storageTriggerRef = ref<HTMLButtonElement | null>(null)
 
 function networkPopoverShift(): number {
   const host = statusBarEl.value

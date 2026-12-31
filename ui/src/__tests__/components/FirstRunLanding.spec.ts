@@ -198,13 +198,16 @@ describe('narrow-window drawer (X-73)', () => {
     window.matchMedia = (() => ({ matches: true })) as unknown as typeof window.matchMedia
     try {
       const { wrapper } = await mountAt([{ id: 1, service_id: 1, is_active: true }])
-      expect(wrapper.find('[data-testid="nav-backdrop"]').exists()).toBe(false)
+      expect(document.querySelector('[data-testid="nav-backdrop"]')).toBeNull()
 
       wrapper.findComponent({ name: 'AppHeader' }).vm.$emit('toggle-nav')
       await flushPromises()
-      await wrapper.get('[data-testid="nav-backdrop"]').trigger('click')
+      const backdrop = document.querySelector<HTMLElement>('[data-testid="nav-backdrop"]')
+      expect(backdrop).not.toBeNull()
+      backdrop!.click()
+      await flushPromises()
 
-      expect(wrapper.find('[data-testid="nav-drawer"]').exists()).toBe(false)
+      expect(document.querySelector('[data-testid="nav-drawer"]')).toBeNull()
       wrapper.unmount()
     } finally {
       window.matchMedia = original
