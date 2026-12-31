@@ -608,17 +608,20 @@ pub async fn batch_update_track_metadata_with_pool(
     })
 }
 
-#[tauri::command]
-pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataStats, String> {
-    tracing::info!("Fetching metadata stats");
-    metadata_stats(&state.db).await
+/// Aggregated metadata coverage together with lossless/hi-res counts folded
+/// into the single `tracks LEFT JOIN albums` scan for `get_dashboard_snapshot`.
+#[derive(Debug)]
+pub struct MetadataStatsWithAudioQuality {
+    pub metadata: MetadataStats,
+    pub tracks_lossless: i64,
+    pub tracks_hires: i64,
 }
 
-/// Cuerpo de `get_metadata_stats` sobre un pool, sin Tauri.
-pub async fn metadata_stats(db: &sqlx::SqlitePool) -> Result<MetadataStats, String> {
-    // La media sale de la misma expresión por pista que muestra la biblioteca (#886).
-    let score = crate::services::metadata_score::joined_score_sql(db).await;
-    let stats = sqlx::query(&format!(
+/// SQL for `metadata_stats_with_audio_quality` given a `metadata_score`
+/// expression over `tracks t` and `albums al`. Exposed for `EXPLAIN QUERY PLAN`
+/// regression tests.
+pub fn metadata_stats_with_audio_quality_sql(score: &str) -> String {
+    format!(
         r#"
         SELECT
             AVG({score}) as avg_score,
@@ -628,14 +631,40 @@ pub async fn metadata_stats(db: &sqlx::SqlitePool) -> Result<MetadataStats, Stri
             COUNT(t.album_id) as with_album,
             COUNT(CASE WHEN t.release_year IS NOT NULL AND t.release_year > 0 THEN 1 END) as with_year,
             COUNT(CASE WHEN t.genre IS NOT NULL AND t.genre != '' THEN 1 END) as with_genre,
-            COUNT(CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 1 END) as with_art
+            COUNT(CASE WHEN al.cover_art_url IS NOT NULL AND al.cover_art_url != '' THEN 1 END) as with_art,
+            COALESCE(SUM(CASE WHEN t.audio_quality = 'lossless' THEN 1 ELSE 0 END), 0) as tracks_lossless,
+            COALESCE(SUM(CASE WHEN t.audio_quality = 'hires' THEN 1 ELSE 0 END), 0) as tracks_hires
         FROM tracks t
         LEFT JOIN albums al ON t.album_id = al.id
         "#
-    ))
-    .fetch_one(db)
-    .await
-    .map_err(|e| format!("Failed to fetch stats: {}", e))?;
+    )
+}
+
+#[tauri::command]
+pub async fn get_metadata_stats(state: State<'_, AppState>) -> Result<MetadataStats, String> {
+    tracing::info!("Fetching metadata stats");
+    metadata_stats(&state.db).await
+}
+
+/// Cuerpo de `get_metadata_stats` sobre un pool, sin Tauri.
+pub async fn metadata_stats(db: &sqlx::SqlitePool) -> Result<MetadataStats, String> {
+    metadata_stats_with_audio_quality(db)
+        .await
+        .map(|stats| stats.metadata)
+}
+
+/// Computes `MetadataStats` and `tracks.audio_quality` (`lossless`, `hires`)
+/// counts in a single `tracks LEFT JOIN albums` scan.
+pub async fn metadata_stats_with_audio_quality(
+    db: &sqlx::SqlitePool,
+) -> Result<MetadataStatsWithAudioQuality, String> {
+    // La media sale de la misma expresión por pista que muestra la biblioteca (#886).
+    let score = crate::services::metadata_score::joined_score_sql(db).await;
+    let sql = metadata_stats_with_audio_quality_sql(&score);
+    let stats = sqlx::query(&sql)
+        .fetch_one(db)
+        .await
+        .map_err(|e| format!("Failed to fetch stats: {}", e))?;
 
     let stats_total: i64 = stats.get("total");
     let with_isrc: i64 = stats.get("with_isrc");
@@ -644,19 +673,25 @@ pub async fn metadata_stats(db: &sqlx::SqlitePool) -> Result<MetadataStats, Stri
     let with_year: i64 = stats.get("with_year");
     let with_genre: i64 = stats.get("with_genre");
     let with_art: i64 = stats.get("with_art");
+    let tracks_lossless: i64 = stats.get("tracks_lossless");
+    let tracks_hires: i64 = stats.get("tracks_hires");
 
     // Sin pistas, `AVG` da NULL.
     let avg: f64 = stats.get::<Option<f64>, _>("avg_score").unwrap_or(0.0);
 
-    Ok(MetadataStats {
-        total_tracks: stats_total,
-        with_isrc,
-        with_musicbrainz_id: with_mbid,
-        with_album,
-        with_year,
-        with_genre,
-        with_art,
-        average_completeness: avg,
+    Ok(MetadataStatsWithAudioQuality {
+        metadata: MetadataStats {
+            total_tracks: stats_total,
+            with_isrc,
+            with_musicbrainz_id: with_mbid,
+            with_album,
+            with_year,
+            with_genre,
+            with_art,
+            average_completeness: avg,
+        },
+        tracks_lossless,
+        tracks_hires,
     })
 }
 
