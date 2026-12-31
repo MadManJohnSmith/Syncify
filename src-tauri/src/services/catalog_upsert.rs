@@ -100,9 +100,9 @@ impl ArtistUpsertOptions {
     );
 }
 
-/// Looks up or inserts an artist row according to `opts`.
-pub async fn get_or_create_artist(
-    db: &SqlitePool,
+/// Looks up or inserts an artist row according to `opts` on an open SQLite connection.
+pub async fn get_or_create_artist_conn(
+    conn: &mut sqlx::SqliteConnection,
     name: &str,
     opts: ArtistUpsertOptions,
 ) -> Result<i64, String> {
@@ -138,7 +138,7 @@ pub async fn get_or_create_artist(
     if let Some((sql, propagate_error)) = lookup_spec {
         match sqlx::query_as::<_, (i64,)>(sql)
             .bind(clean_name)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
         {
             Ok(Some((id,))) => return Ok(id),
@@ -162,13 +162,13 @@ pub async fn get_or_create_artist(
                 "cache_get_or_create_artist",
                 sqlx::query("INSERT OR IGNORE INTO artists (name) VALUES (?)")
                     .bind(clean_name)
-                    .execute(db),
+                    .execute(&mut *conn),
             )
             .await;
             let (id,): (i64,) =
                 sqlx::query_as("SELECT id FROM artists WHERE LOWER(name) = LOWER(?)")
                     .bind(clean_name)
-                    .fetch_one(db)
+                    .fetch_one(&mut *conn)
                     .await
                     .map_err(|e| format!("Failed to get artist ID for '{}': {}", clean_name, e))?;
             return Ok(id);
@@ -177,9 +177,19 @@ pub async fn get_or_create_artist(
 
     sqlx::query_scalar(sql)
         .bind(clean_name)
-        .fetch_one(db)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|e| format!("{}: {}", error_prefix, e))
+}
+
+/// Looks up or inserts an artist row according to `opts`.
+pub async fn get_or_create_artist(
+    db: &SqlitePool,
+    name: &str,
+    opts: ArtistUpsertOptions,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    get_or_create_artist_conn(&mut conn, name, opts).await
 }
 
 /// Looks up an artist by `tidal_id` or upserts by sanitized name without
@@ -218,9 +228,10 @@ pub async fn get_or_create_artist_by_tidal_id(
     Ok(id)
 }
 
-/// Links `artist_id` as a primary artist of `album_id` via `INSERT OR IGNORE`.
-pub async fn link_album_primary_artist(
-    db: &SqlitePool,
+/// Links `artist_id` as a primary artist of `album_id` via `INSERT OR IGNORE`
+/// on an open SQLite connection.
+pub async fn link_album_primary_artist_conn(
+    conn: &mut sqlx::SqliteConnection,
     log_context: &'static str,
     album_id: i64,
     artist_id: i64,
@@ -232,9 +243,21 @@ pub async fn link_album_primary_artist(
         )
         .bind(album_id)
         .bind(artist_id)
-        .execute(db),
+        .execute(&mut *conn),
     )
     .await;
+}
+
+/// Links `artist_id` as a primary artist of `album_id` via `INSERT OR IGNORE`.
+pub async fn link_album_primary_artist(
+    db: &SqlitePool,
+    log_context: &'static str,
+    album_id: i64,
+    artist_id: i64,
+) {
+    if let Ok(mut conn) = db.acquire().await {
+        link_album_primary_artist_conn(&mut conn, log_context, album_id, artist_id).await;
+    }
 }
 
 /// Lo que un servicio dice de una edición concreta. Sirve para no fundir dos
@@ -342,9 +365,10 @@ pub async fn find_compilation_album(
         .map(|(_, id)| id))
 }
 
-/// Looks up an album by exact title or inserts a minimal row and links the primary artist.
-pub async fn get_or_create_album_by_title(
-    db: &SqlitePool,
+/// Looks up an album by exact title or inserts a minimal row and links the
+/// primary artist, executing on an open SQLite connection.
+pub async fn get_or_create_album_by_title_conn(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     primary_artist_id: i64,
     log_context: &'static str,
@@ -359,38 +383,46 @@ pub async fn get_or_create_album_by_title(
     )
     .bind(title)
     .bind(primary_artist_id)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await
     {
         return Ok(id);
     }
 
-    create_album_by_title(db, title, primary_artist_id, log_context).await
+    create_album_by_title_conn(conn, title, primary_artist_id, log_context).await
 }
 
-async fn create_album_by_title(
+/// Looks up an album by exact title or inserts a minimal row and links the primary artist.
+pub async fn get_or_create_album_by_title(
     db: &SqlitePool,
+    title: &str,
+    primary_artist_id: i64,
+    log_context: &'static str,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    get_or_create_album_by_title_conn(&mut conn, title, primary_artist_id, log_context).await
+}
+
+async fn create_album_by_title_conn(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     primary_artist_id: i64,
     log_context: &'static str,
 ) -> Result<i64, String> {
     let album_id: i64 = sqlx::query_scalar("INSERT INTO albums (title) VALUES (?) RETURNING id")
         .bind(title)
-        .fetch_one(db)
+        .fetch_one(&mut *conn)
         .await
         .map_err(|e| format!("Album insert failed: {}", e))?;
 
-    link_album_primary_artist(db, log_context, album_id, primary_artist_id).await;
+    link_album_primary_artist_conn(conn, log_context, album_id, primary_artist_id).await;
     Ok(album_id)
 }
 
-/// Looks up an album by UPC (falling back to exact title), then updates metadata.
-///
-/// Aquí el artista y el UPC son los del álbum: un homónimo de otro artista que ya
-/// tiene identidad propia, o con otro UPC, es otro álbum. Una fila sin identidad
-/// (la que deja la importación de una pista suelta) sí se adopta.
-pub async fn get_or_create_album_by_upc_or_title(
-    db: &SqlitePool,
+/// Looks up an album by UPC (falling back to exact title), then updates metadata,
+/// executing on an open SQLite connection.
+pub async fn get_or_create_album_by_upc_or_title_conn(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     primary_artist_id: i64,
     upc: Option<&str>,
@@ -401,7 +433,7 @@ pub async fn get_or_create_album_by_upc_or_title(
     let existing: Option<(i64,)> = if let Some(upc) = upc {
         sqlx::query_as("SELECT id FROM albums WHERE upc = ? LIMIT 1")
             .bind(upc)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| format!("DB error: {}", e))?
     } else {
@@ -426,14 +458,19 @@ pub async fn get_or_create_album_by_upc_or_title(
             .bind(title)
             .bind(primary_artist_id)
             .bind(upc)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|e| format!("DB error: {}", e))?;
             match same_title {
                 Some((id,)) => id,
                 None => {
-                    create_album_by_title(db, title, primary_artist_id, "get_or_create_album")
-                        .await?
+                    create_album_by_title_conn(
+                        conn,
+                        title,
+                        primary_artist_id,
+                        "get_or_create_album",
+                    )
+                    .await?
                 }
             }
         }
@@ -448,11 +485,36 @@ pub async fn get_or_create_album_by_upc_or_title(
         .bind(total_tracks)
         .bind(upc)
         .bind(album_id)
-        .execute(db),
+        .execute(&mut *conn),
     )
     .await;
 
     Ok(album_id)
+}
+
+/// Looks up an album by UPC (falling back to exact title), then updates metadata.
+///
+/// Aquí el artista y el UPC son los del álbum: un homónimo de otro artista que ya
+/// tiene identidad propia, o con otro UPC, es otro álbum. Una fila sin identidad
+/// (la que deja la importación de una pista suelta) sí se adopta.
+pub async fn get_or_create_album_by_upc_or_title(
+    db: &SqlitePool,
+    title: &str,
+    primary_artist_id: i64,
+    upc: Option<&str>,
+    release_date: Option<&str>,
+    total_tracks: Option<i32>,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    get_or_create_album_by_upc_or_title_conn(
+        &mut conn,
+        title,
+        primary_artist_id,
+        upc,
+        release_date,
+        total_tracks,
+    )
+    .await
 }
 
 /// Upserts a Spotify album by `spotify_id` (deduplicating compilations under
@@ -542,9 +604,10 @@ pub async fn upsert_spotify_album(
     Ok(album_id)
 }
 
-/// Upserts a Qobuz album by `qobuz_id` and links the primary artist.
-pub async fn upsert_qobuz_album(
-    db: &SqlitePool,
+/// Upserts a Qobuz album by `qobuz_id` and links the primary artist on an open
+/// SQLite connection.
+pub async fn upsert_qobuz_album_conn(
+    conn: &mut sqlx::SqliteConnection,
     album: &QobuzAlbum,
     primary_artist_id: i64,
 ) -> Result<i64, String> {
@@ -572,12 +635,22 @@ pub async fn upsert_qobuz_album(
     .bind(&album.id)
     .bind(label_name)
     .bind(&album.upc)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("Album upsert failed: {}", e))?;
 
-    link_album_primary_artist(db, "get_or_create_album", album_id, primary_artist_id).await;
+    link_album_primary_artist_conn(conn, "get_or_create_album", album_id, primary_artist_id).await;
     Ok(album_id)
+}
+
+/// Upserts a Qobuz album by `qobuz_id` and links the primary artist.
+pub async fn upsert_qobuz_album(
+    db: &SqlitePool,
+    album: &QobuzAlbum,
+    primary_artist_id: i64,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    upsert_qobuz_album_conn(&mut conn, album, primary_artist_id).await
 }
 
 /// Looks up an existing album by title constrained to the SAME artist (or
@@ -754,9 +827,10 @@ pub async fn find_track_by_source(
     .map(|(id,)| id)
 }
 
-/// Looks up a track ID by canonical ISRC (and optionally raw ISRC).
-pub async fn find_track_by_isrc(
-    db: &SqlitePool,
+/// Looks up a track ID by canonical ISRC (and optionally raw ISRC) on an open
+/// SQLite connection.
+pub async fn find_track_by_isrc_conn(
+    conn: &mut sqlx::SqliteConnection,
     isrc: &str,
     raw_isrc: Option<&str>,
 ) -> Option<i64> {
@@ -764,34 +838,57 @@ pub async fn find_track_by_isrc(
         sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc IN (?, ?) LIMIT 1")
             .bind(isrc)
             .bind(raw)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
     } else {
         sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE isrc = ? LIMIT 1")
             .bind(isrc)
-            .fetch_optional(db)
+            .fetch_optional(&mut *conn)
             .await
     };
     row.ok().flatten().map(|(id,)| id)
 }
 
-/// Backfills `tracks.album_id` when it is currently `NULL`.
-pub async fn backfill_track_album_id(db: &SqlitePool, track_id: i64, album_id: Option<i64>) {
+/// Looks up a track ID by canonical ISRC (and optionally raw ISRC).
+pub async fn find_track_by_isrc(
+    db: &SqlitePool,
+    isrc: &str,
+    raw_isrc: Option<&str>,
+) -> Option<i64> {
+    let mut conn = db.acquire().await.ok()?;
+    find_track_by_isrc_conn(&mut conn, isrc, raw_isrc).await
+}
+
+/// Backfills `tracks.album_id` when it is currently `NULL` on an open SQLite
+/// connection.
+pub async fn backfill_track_album_id_conn(
+    conn: &mut sqlx::SqliteConnection,
+    track_id: i64,
+    album_id: Option<i64>,
+) {
     if let Some(alb_id) = album_id {
         let _ = crate::db::write_or_log(
             "get_or_create_track",
             sqlx::query("UPDATE tracks SET album_id = ? WHERE id = ? AND album_id IS NULL")
                 .bind(alb_id)
                 .bind(track_id)
-                .execute(db),
+                .execute(&mut *conn),
         )
         .await;
     }
 }
 
-/// Looks up a track by ISRC (backfilling `album_id` if unset) or inserts a basic track row.
-pub async fn get_or_create_basic_track_by_isrc(
-    db: &SqlitePool,
+/// Backfills `tracks.album_id` when it is currently `NULL`.
+pub async fn backfill_track_album_id(db: &SqlitePool, track_id: i64, album_id: Option<i64>) {
+    if let Ok(mut conn) = db.acquire().await {
+        backfill_track_album_id_conn(&mut conn, track_id, album_id).await;
+    }
+}
+
+/// Looks up a track by ISRC (backfilling `album_id` if unset) or inserts a
+/// basic track row on an open SQLite connection.
+pub async fn get_or_create_basic_track_by_isrc_conn(
+    conn: &mut sqlx::SqliteConnection,
     title: &str,
     album_id: Option<i64>,
     duration_ms: Option<i64>,
@@ -799,8 +896,8 @@ pub async fn get_or_create_basic_track_by_isrc(
     raw_isrc: Option<&str>,
 ) -> Result<i64, String> {
     if let Some(isrc) = isrc {
-        if let Some(existing_id) = find_track_by_isrc(db, isrc, raw_isrc).await {
-            backfill_track_album_id(db, existing_id, album_id).await;
+        if let Some(existing_id) = find_track_by_isrc_conn(conn, isrc, raw_isrc).await {
+            backfill_track_album_id_conn(conn, existing_id, album_id).await;
             return Ok(existing_id);
         }
     }
@@ -812,9 +909,23 @@ pub async fn get_or_create_basic_track_by_isrc(
     .bind(album_id)
     .bind(duration_ms)
     .bind(isrc)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("Insert failed: {}", e))
+}
+
+/// Looks up a track by ISRC (backfilling `album_id` if unset) or inserts a basic track row.
+pub async fn get_or_create_basic_track_by_isrc(
+    db: &SqlitePool,
+    title: &str,
+    album_id: Option<i64>,
+    duration_ms: Option<i64>,
+    isrc: Option<&str>,
+    raw_isrc: Option<&str>,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    get_or_create_basic_track_by_isrc_conn(&mut conn, title, album_id, duration_ms, isrc, raw_isrc)
+        .await
 }
 
 /// Looks up or inserts a Spotify track via `track_sources`, `spotify_id`, and validated ISRC.
@@ -884,8 +995,8 @@ pub async fn get_or_create_spotify_track(
     Ok(id)
 }
 
-async fn backfill_qobuz_track_metadata(
-    db: &SqlitePool,
+async fn backfill_qobuz_track_metadata_conn(
+    conn: &mut sqlx::SqliteConnection,
     track_id: i64,
     qobuz_id: &str,
     track: &QobuzTrack,
@@ -902,14 +1013,15 @@ async fn backfill_qobuz_track_metadata(
         .bind(track.track_number)
         .bind(track.media_number)
         .bind(track_id)
-        .execute(db),
+        .execute(&mut *conn),
     )
     .await;
 }
 
-/// Looks up or inserts a Qobuz track via `qobuz_id` and canonical/raw ISRC.
-pub async fn get_or_create_qobuz_track(
-    db: &SqlitePool,
+/// Looks up or inserts a Qobuz track via `qobuz_id` and canonical/raw ISRC on
+/// an open SQLite connection.
+pub async fn get_or_create_qobuz_track_conn(
+    conn: &mut sqlx::SqliteConnection,
     track: &QobuzTrack,
     album_id: Option<i64>,
 ) -> Result<i64, String> {
@@ -918,17 +1030,19 @@ pub async fn get_or_create_qobuz_track(
     if let Ok((existing_id,)) =
         sqlx::query_as::<_, (i64,)>("SELECT id FROM tracks WHERE qobuz_id = ?")
             .bind(&qobuz_id)
-            .fetch_one(db)
+            .fetch_one(&mut *conn)
             .await
     {
-        backfill_qobuz_track_metadata(db, existing_id, &qobuz_id, track, album_id).await;
+        backfill_qobuz_track_metadata_conn(conn, existing_id, &qobuz_id, track, album_id).await;
         return Ok(existing_id);
     }
 
     let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
     if let Some(ref canonical) = isrc {
-        if let Some(existing_id) = find_track_by_isrc(db, canonical, track.isrc.as_deref()).await {
-            backfill_qobuz_track_metadata(db, existing_id, &qobuz_id, track, album_id).await;
+        if let Some(existing_id) =
+            find_track_by_isrc_conn(conn, canonical, track.isrc.as_deref()).await
+        {
+            backfill_qobuz_track_metadata_conn(conn, existing_id, &qobuz_id, track, album_id).await;
             return Ok(existing_id);
         }
     }
@@ -951,7 +1065,17 @@ pub async fn get_or_create_qobuz_track(
     .bind(track.track_number)
     .bind(track.media_number)
     .bind(&qobuz_id)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await
     .map_err(|e| format!("Track insert failed: {}", e))
+}
+
+/// Looks up or inserts a Qobuz track via `qobuz_id` and canonical/raw ISRC.
+pub async fn get_or_create_qobuz_track(
+    db: &SqlitePool,
+    track: &QobuzTrack,
+    album_id: Option<i64>,
+) -> Result<i64, String> {
+    let mut conn = db.acquire().await.map_err(|e| format!("DB error: {}", e))?;
+    get_or_create_qobuz_track_conn(&mut conn, track, album_id).await
 }

@@ -1285,6 +1285,233 @@ impl FavoritesBatch {
     }
 }
 
+/// Runs a single `BEGIN IMMEDIATE` transaction body with exponential backoff
+/// retries (200 ms ..= 3200 ms, up to [`MAX_LOCKED_RETRIES`] attempts) on
+/// transient `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` errors.
+pub async fn run_immediate_tx_with_retry<C, O, F>(
+    db: &SqlitePool,
+    context: &'static str,
+    ctx: &C,
+    mut op: F,
+) -> Result<O, String>
+where
+    C: Sync + ?Sized,
+    F: for<'a> FnMut(
+        &'a mut sqlx::SqliteConnection,
+        &'a C,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<O, String>> + Send + 'a>>,
+{
+    let mut attempt: u32 = 0;
+    loop {
+        let mut tx = match db.begin_with("BEGIN IMMEDIATE").await {
+            Ok(tx) => tx,
+            Err(e) => {
+                let msg = format!("DB transaction failed: {e}");
+                if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                    tracing::warn!(
+                        attempt,
+                        backoff_ms,
+                        context,
+                        error = %msg,
+                        "[ChunkTx] SQLite locked on BEGIN IMMEDIATE; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                return Err(msg);
+            }
+        };
+
+        let value = match op(&mut tx, ctx).await {
+            Ok(v) => v,
+            Err(err) => {
+                drop(tx);
+                if crate::db::is_sqlite_locked_error(&err) && attempt < MAX_LOCKED_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                    tracing::warn!(
+                        attempt,
+                        backoff_ms,
+                        context,
+                        error = %err,
+                        "[ChunkTx] SQLite locked inside transaction; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                return Err(err);
+            }
+        };
+
+        match tx.commit().await {
+            Ok(()) => return Ok(value),
+            Err(e) => {
+                let msg = format!("DB commit failed: {e}");
+                if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                    tracing::warn!(
+                        attempt,
+                        backoff_ms,
+                        context,
+                        error = %msg,
+                        "[ChunkTx] SQLite locked on commit; retrying"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                return Err(msg);
+            }
+        }
+    }
+}
+
+/// Executes `items` in chunks of at most `chunk_size` inside `BEGIN IMMEDIATE`
+/// transactions with per-item `SAVEPOINT` isolation.
+///
+/// Transient `SQLITE_BUSY` / `SQLITE_BUSY_SNAPSHOT` errors on chunk begin,
+/// savepoint, item body, or commit trigger exponential backoff
+/// (200 ms ..= 3200 ms, up to [`MAX_LOCKED_RETRIES`] attempts) and retry the
+/// whole chunk cleanly. Non-transient item errors roll back only that item's
+/// savepoint while the remaining items in the chunk commit normally. Calls
+/// `tokio::task::yield_now().await` between chunks.
+pub async fn run_chunked_immediate_tx<C, T, O, F>(
+    db: &SqlitePool,
+    context: &'static str,
+    chunk_size: usize,
+    ctx: &C,
+    items: &[T],
+    mut op: F,
+) -> Result<Vec<Result<O, String>>, String>
+where
+    C: Sync + ?Sized,
+    F: for<'a> FnMut(
+        &'a mut sqlx::SqliteConnection,
+        &'a C,
+        usize,
+        &'a T,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<O, String>> + Send + 'a>>,
+{
+    let step = chunk_size.max(1);
+    let mut all_outcomes = Vec::with_capacity(items.len());
+
+    for (chunk_idx, chunk) in items.chunks(step).enumerate() {
+        let base_index = chunk_idx * step;
+        let mut attempt: u32 = 0;
+
+        loop {
+            let mut tx = match db.begin_with("BEGIN IMMEDIATE").await {
+                Ok(tx) => tx,
+                Err(e) => {
+                    let msg = format!("DB transaction failed: {e}");
+                    if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                        attempt += 1;
+                        let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                        tracing::warn!(
+                            attempt,
+                            backoff_ms,
+                            context,
+                            error = %msg,
+                            "[ChunkTx] SQLite locked on BEGIN IMMEDIATE; retrying chunk"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(msg);
+                }
+            };
+
+            let mut chunk_outcomes: Vec<Result<O, String>> = Vec::with_capacity(chunk.len());
+            let mut locked_error: Option<String> = None;
+
+            for (offset, item) in chunk.iter().enumerate() {
+                let mut sp = match tx.begin().await {
+                    Ok(sp) => sp,
+                    Err(e) => {
+                        let msg = format!("DB savepoint failed: {e}");
+                        if crate::db::is_sqlite_locked_error(&msg) {
+                            locked_error = Some(msg);
+                            break;
+                        }
+                        chunk_outcomes.push(Err(msg));
+                        continue;
+                    }
+                };
+
+                match op(&mut sp, ctx, base_index + offset, item).await {
+                    Ok(val) => match sp.commit().await {
+                        Ok(()) => chunk_outcomes.push(Ok(val)),
+                        Err(e) => {
+                            let msg = format!("DB savepoint release failed: {e}");
+                            if crate::db::is_sqlite_locked_error(&msg) {
+                                locked_error = Some(msg);
+                                break;
+                            }
+                            chunk_outcomes.push(Err(msg));
+                        }
+                    },
+                    Err(err) => {
+                        let _ = sp.rollback().await;
+                        if crate::db::is_sqlite_locked_error(&err) {
+                            locked_error = Some(err);
+                            break;
+                        }
+                        chunk_outcomes.push(Err(err));
+                    }
+                }
+            }
+
+            if let Some(err) = locked_error {
+                drop(tx);
+                if attempt < MAX_LOCKED_RETRIES {
+                    attempt += 1;
+                    let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                    tracing::warn!(
+                        attempt,
+                        backoff_ms,
+                        context,
+                        error = %err,
+                        "[ChunkTx] SQLite locked during chunk; retrying whole chunk"
+                    );
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                    continue;
+                }
+                return Err(err);
+            }
+
+            match tx.commit().await {
+                Ok(()) => {
+                    all_outcomes.extend(chunk_outcomes);
+                    break;
+                }
+                Err(e) => {
+                    let msg = format!("DB commit failed: {e}");
+                    if crate::db::is_sqlite_locked_error(&msg) && attempt < MAX_LOCKED_RETRIES {
+                        attempt += 1;
+                        let backoff_ms = 200u64.saturating_mul(1u64 << (attempt - 1)).min(3200);
+                        tracing::warn!(
+                            attempt,
+                            backoff_ms,
+                            context,
+                            error = %msg,
+                            "[ChunkTx] SQLite locked on chunk commit; retrying whole chunk"
+                        );
+                        tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                        continue;
+                    }
+                    return Err(msg);
+                }
+            }
+        }
+
+        tokio::task::yield_now().await;
+    }
+
+    Ok(all_outcomes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -771,10 +771,30 @@ impl AppleMusicClient {
                     None => continue,
                 };
                 entities += 1;
-                let artist_id = self.get_or_create_artist(db, &attrs.artist_name).await?;
-                let album_id = self
-                    .get_or_create_album_from_attrs(db, &attrs.name, artist_id, attrs)
-                    .await?;
+                let (artist_id, album_id) = crate::sync::batch::run_immediate_tx_with_retry(
+                    db,
+                    "apple_music_import_album_header",
+                    &(self, attrs),
+                    |conn, &(client, attrs)| {
+                        Box::pin(async move {
+                            let artist_id = client
+                                .get_or_create_artist_conn(conn, &attrs.artist_name)
+                                .await?;
+                            let album_id =
+                                crate::services::catalog_upsert::get_or_create_album_by_upc_or_title_conn(
+                                    conn,
+                                    &attrs.name,
+                                    artist_id,
+                                    attrs.upc.as_deref(),
+                                    attrs.release_date.as_deref(),
+                                    attrs.track_count,
+                                )
+                                .await?;
+                            Ok((artist_id, album_id))
+                        })
+                    },
+                )
+                .await?;
 
                 let tracks = match Self::complete_relationship_tracks(
                     album.relationships.as_ref().and_then(|r| r.tracks.as_ref()),
@@ -786,110 +806,143 @@ impl AppleMusicClient {
                     None => self.fetch_all_album_tracks(&album.id, PAGE_LIMIT).await?,
                 };
 
-                for track in &tracks {
-                    let track_attrs = match &track.attributes {
-                        Some(a) => a,
-                        None => continue,
-                    };
-                    let track_id = self
-                        .get_or_create_track(db, track_attrs, Some(album_id))
-                        .await?;
-                    let _ = crate::db::write_or_log("import_albums", sqlx::query(
-                        "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
-                    )
-                    .bind(track_id)
-                    .bind(artist_id)
-                    .execute(db)
-                    )
-                    .await;
+                let outcomes = crate::sync::batch::run_chunked_immediate_tx(
+                    db,
+                    "apple_music_import_albums",
+                    crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                    &(self, attrs),
+                    &tracks,
+                    |conn, &(client, attrs), _idx, track| {
+                        Box::pin(async move {
+                            let track_attrs = match &track.attributes {
+                                Some(a) => a,
+                                None => return Ok(None),
+                            };
+                            let track_id = client
+                                .get_or_create_track_conn(conn, track_attrs, Some(album_id))
+                                .await?;
+                            let _ = crate::db::write_or_log(
+                                "import_albums",
+                                sqlx::query(
+                                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                                )
+                                .bind(track_id)
+                                .bind(artist_id)
+                                .execute(&mut *conn),
+                            )
+                            .await;
 
-                    let normalized_date = crate::services::import_pagination::normalize_added_at(
-                        track_attrs
-                            .date_added
-                            .as_deref()
-                            .or(attrs.date_added.as_deref()),
-                    );
+                            let normalized_date =
+                                crate::services::import_pagination::normalize_added_at(
+                                    track_attrs
+                                        .date_added
+                                        .as_deref()
+                                        .or(attrs.date_added.as_deref()),
+                                );
 
-                    let result = sqlx::query(
-                        r#"
-                        INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
-                        VALUES (?, ?, 1, 0, ?)
-                        ON CONFLICT(account_id, track_id) DO UPDATE SET
-                            is_liked = 1,
-                            added_at = CASE
-                                WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
-                                ELSE library_entries.added_at
-                            END
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(track_id)
-                    .bind(&normalized_date)
-                    .execute(db)
-                    .await
-                    .map_err(|e| format!("DB error: {}", e))?;
+                            let result = sqlx::query(
+                                r#"
+                                INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
+                                VALUES (?, ?, 1, 0, ?)
+                                ON CONFLICT(account_id, track_id) DO UPDATE SET
+                                    is_liked = 1,
+                                    added_at = CASE
+                                        WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
+                                        ELSE library_entries.added_at
+                                    END
+                                "#,
+                            )
+                            .bind(account_id)
+                            .bind(track_id)
+                            .bind(&normalized_date)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(|e| format!("DB error: {}", e))?;
 
-                    // L00 (#97): pertenencia de la colección álbum (los
-                    // álbumes de biblioteca de Apple Music son favoritos)
-                    // con la fila local del álbum, y la de favorito espejo
-                    // de library_entries (is_liked=1); ambas con el
-                    // added_at crudo del proveedor.
-                    let _ = crate::db::write_or_log(
-                        "import_albums",
-                        crate::services::library_membership::record_membership(
-                            db,
-                            &crate::services::library_membership::MembershipWrite {
-                                account_id,
-                                track_id,
-                                collection: crate::services::library_membership::MembershipCollection::Album,
-                                collection_id: Some(album_id),
-                                provider_item: Some(track.id.clone()),
-                                added_at: track_attrs
-                                    .date_added
-                                    .clone()
-                                    .or_else(|| attrs.date_added.clone()),
-                            },
-                        ),
-                    )
-                    .await;
-                    let _ = crate::db::write_or_log(
-                        "import_albums",
-                        crate::services::library_membership::record_membership(
-                            db,
-                            &crate::services::library_membership::MembershipWrite {
-                                account_id,
-                                track_id,
-                                collection: crate::services::library_membership::MembershipCollection::Favorite,
-                                collection_id: None,
-                                provider_item: Some(track.id.clone()),
-                                added_at: track_attrs
-                                    .date_added
-                                    .clone()
-                                    .or_else(|| attrs.date_added.clone()),
-                            },
-                        ),
-                    )
-                    .await;
+                            // L00 (#97): pertenencia de la colección álbum (los
+                            // álbumes de biblioteca de Apple Music son favoritos)
+                            // con la fila local del álbum, y la de favorito espejo
+                            // de library_entries (is_liked=1); ambas con el
+                            // added_at crudo del proveedor.
+                            let raw_added_at = track_attrs
+                                .date_added
+                                .clone()
+                                .or_else(|| attrs.date_added.clone());
+                            let _ = crate::db::write_or_log(
+                                "import_albums",
+                                crate::services::library_membership::insert_membership(
+                                    &mut *conn,
+                                    &crate::services::library_membership::MembershipWrite {
+                                        account_id,
+                                        track_id,
+                                        collection: crate::services::library_membership::MembershipCollection::Album,
+                                        collection_id: Some(album_id),
+                                        provider_item: Some(track.id.clone()),
+                                        added_at: raw_added_at.clone(),
+                                    },
+                                ),
+                            )
+                            .await;
+                            let _ = crate::db::write_or_log(
+                                "import_albums",
+                                crate::services::library_membership::insert_membership(
+                                    &mut *conn,
+                                    &crate::services::library_membership::MembershipWrite {
+                                        account_id,
+                                        track_id,
+                                        collection: crate::services::library_membership::MembershipCollection::Favorite,
+                                        collection_id: None,
+                                        provider_item: Some(track.id.clone()),
+                                        added_at: raw_added_at,
+                                    },
+                                ),
+                            )
+                            .await;
+                            let _ = crate::db::write_or_log(
+                                "import_albums",
+                                crate::services::library_membership::refresh_track_library_added_at(
+                                    &mut *conn,
+                                    track_id,
+                                ),
+                            )
+                            .await;
 
-                    if result.rows_affected() > 0 {
-                        imported += 1;
-                    } else {
-                        skipped += 1;
+                            let _ = crate::db::write_or_log(
+                                "import_albums",
+                                sqlx::query(
+                                    r#"
+                                    INSERT OR REPLACE INTO track_sources
+                                    (track_id, service_id, service_track_id, format, bitrate, quality_score, available)
+                                    VALUES (?, ?, ?, 'AAC', 256, NULL, 1)
+                                    "#,
+                                )
+                                .bind(track_id)
+                                .bind(service_id)
+                                .bind(track.source_track_id())
+                                .execute(&mut *conn),
+                            )
+                            .await;
+
+                            Ok(Some(result.rows_affected() > 0))
+                        })
+                    },
+                )
+                .await?;
+
+                for outcome in outcomes {
+                    match outcome {
+                        Ok(Some(true)) => imported += 1,
+                        Ok(Some(false)) => skipped += 1,
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::warn!(
+                                "Apple Music: Failed to import track in album '{}': {}",
+                                attrs.name,
+                                e
+                            );
+                            skipped += 1;
+                        }
                     }
-
-                    let _ = crate::db::write_or_log("import_albums", sqlx::query(
-                        r#"
-                        INSERT OR REPLACE INTO track_sources
-                        (track_id, service_id, service_track_id, format, bitrate, quality_score, available)
-                        VALUES (?, ?, ?, 'AAC', 256, NULL, 1)
-                        "#,
-                    )
-                    .bind(track_id)
-                    .bind(service_id)
-                    .bind(track.source_track_id())
-                    .execute(db)
-                    )
-                    .await;
                 }
 
                 on_progress(AppleMusicEntityProgress {
@@ -1052,156 +1105,200 @@ impl AppleMusicClient {
                 .map_err(|e| format!("Failed to upsert playlist source: {}", e))?;
 
                 let mut provider_tracks: Vec<(i64, Option<String>)> = Vec::new();
-                for (idx, track) in tracks.iter().enumerate() {
-                    let track_attrs = match &track.attributes {
-                        Some(a) => a,
-                        None => continue,
-                    };
-                    let artist_id = self
-                        .get_or_create_artist(db, &track_attrs.artist_name)
-                        .await?;
-                    let album_id = if let Some(ref alb) = track_attrs.album_name {
-                        Some(self.get_or_create_album(db, alb, artist_id).await?)
-                    } else {
-                        None
-                    };
+                let outcomes = crate::sync::batch::run_chunked_immediate_tx(
+                    db,
+                    "apple_music_import_playlists",
+                    crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                    &(self, attrs),
+                    &tracks,
+                    |conn, &(client, attrs), idx, track| {
+                        Box::pin(async move {
+                            let track_attrs = match &track.attributes {
+                                Some(a) => a,
+                                None => return Ok(None),
+                            };
+                            let artist_id = client
+                                .get_or_create_artist_conn(conn, &track_attrs.artist_name)
+                                .await?;
+                            let album_id = if let Some(ref alb) = track_attrs.album_name {
+                                Some(client.get_or_create_album_conn(conn, alb, artist_id).await?)
+                            } else {
+                                None
+                            };
 
-                    let track_id = self.get_or_create_track(db, track_attrs, album_id).await?;
+                            let track_id = client
+                                .get_or_create_track_conn(conn, track_attrs, album_id)
+                                .await?;
 
-                    // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                            // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                            // se le liga y no queda vacía (reglas #44 para el disco original).
+                            if let Some(album_db_id) = album_id {
+                                crate::services::orphan_albums::settle_imported_track_album_conn(
+                                    conn,
+                                    track_id,
+                                    album_db_id,
+                                    false,
+                                )
+                                .await?;
+                            }
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                sqlx::query(
+                                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                                )
+                                .bind(track_id)
+                                .bind(artist_id)
+                                .execute(&mut *conn),
+                            )
+                            .await;
 
-                    // se le liga y no queda vacía (reglas #44 para el disco original).
+                            // Link to playlist_tracks (preserve real track dateAdded if present; never fabricate)
+                            let playlist_added_at =
+                                crate::services::import_pagination::normalize_optional_added_at(
+                                    track_attrs.date_added.as_deref(),
+                                );
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                sqlx::query(
+                                    "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
+                                     VALUES (?, ?, ?, ?)
+                                     ON CONFLICT(playlist_id, position) DO UPDATE SET
+                                         added_at = excluded.added_at
+                                     WHERE playlist_tracks.track_id = excluded.track_id
+                                       AND playlist_tracks.added_at IS NULL
+                                       AND excluded.added_at IS NOT NULL",
+                                )
+                                .bind(playlist_db_id)
+                                .bind(track_id)
+                                .bind(idx as i32)
+                                .bind(playlist_added_at.as_deref())
+                                .execute(&mut *conn),
+                            )
+                            .await;
 
-                    if let Some(album_db_id) = album_id {
-                        crate::services::orphan_albums::settle_imported_track_album(
-                            db,
-                            track_id,
-                            album_db_id,
-                            false,
-                        )
-                        .await?;
-                    }
-                    let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                        "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
-                    )
-                    .bind(track_id)
-                    .bind(artist_id)
-                    .execute(db)
-                    )
-                    .await;
+                            // L00 (#97): pertenencia de la colección playlist con su
+                            // id local, el ítem del proveedor y el added_at crudo de
+                            // Apple Music.
+                            let raw_added_at = track_attrs
+                                .date_added
+                                .clone()
+                                .or_else(|| attrs.date_added.clone());
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                crate::services::library_membership::insert_membership(
+                                    &mut *conn,
+                                    &crate::services::library_membership::MembershipWrite {
+                                        account_id,
+                                        track_id,
+                                        collection: crate::services::library_membership::MembershipCollection::Playlist,
+                                        collection_id: Some(playlist_db_id),
+                                        provider_item: Some(track.id.clone()),
+                                        added_at: raw_added_at.clone(),
+                                    },
+                                ),
+                            )
+                            .await;
 
-                    // Link to playlist_tracks (preserve real track dateAdded if present; never fabricate)
-                    let playlist_added_at =
-                        crate::services::import_pagination::normalize_optional_added_at(
-                            track_attrs.date_added.as_deref(),
-                        );
-                    let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                        "INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at)
-                         VALUES (?, ?, ?, ?)
-                         ON CONFLICT(playlist_id, position) DO UPDATE SET
-                             added_at = excluded.added_at
-                         WHERE playlist_tracks.track_id = excluded.track_id
-                           AND playlist_tracks.added_at IS NULL
-                           AND excluded.added_at IS NOT NULL"
-                    )
-                    .bind(playlist_db_id)
-                    .bind(track_id)
-                    .bind(idx as i32)
-                    .bind(playlist_added_at.as_deref())
-                    .execute(db)
-                    )
-                    .await;
-                    provider_tracks.push((track_id, playlist_added_at));
+                            let normalized_date =
+                                crate::services::import_pagination::normalize_added_at(
+                                    track_attrs
+                                        .date_added
+                                        .as_deref()
+                                        .or(attrs.date_added.as_deref()),
+                                );
 
-                    // L00 (#97): pertenencia de la colección playlist con su
-                    // id local, el ítem del proveedor y el added_at crudo de
-                    // Apple Music.
-                    let _ = crate::db::write_or_log(
-                        "import_playlists",
-                        crate::services::library_membership::record_membership(
-                            db,
-                            &crate::services::library_membership::MembershipWrite {
-                                account_id,
+                            let result = sqlx::query(
+                                r#"
+                                INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
+                                VALUES (?, ?, 1, 0, ?)
+                                ON CONFLICT(account_id, track_id) DO UPDATE SET
+                                    is_liked = 1,
+                                    added_at = CASE
+                                        WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
+                                        ELSE library_entries.added_at
+                                    END
+                                "#,
+                            )
+                            .bind(account_id)
+                            .bind(track_id)
+                            .bind(&normalized_date)
+                            .execute(&mut *conn)
+                            .await
+                            .map_err(|e| format!("DB error: {}", e))?;
+
+                            // L00 (#97): pertenencia de favorito espejo de la
+                            // library_entries (is_liked=1) que este importador
+                            // escribe para cada pista de playlist.
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                crate::services::library_membership::insert_membership(
+                                    &mut *conn,
+                                    &crate::services::library_membership::MembershipWrite {
+                                        account_id,
+                                        track_id,
+                                        collection: crate::services::library_membership::MembershipCollection::Favorite,
+                                        collection_id: None,
+                                        provider_item: Some(track.id.clone()),
+                                        added_at: raw_added_at,
+                                    },
+                                ),
+                            )
+                            .await;
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                crate::services::library_membership::refresh_track_library_added_at(
+                                    &mut *conn,
+                                    track_id,
+                                ),
+                            )
+                            .await;
+
+                            let _ = crate::db::write_or_log(
+                                "import_playlists",
+                                sqlx::query(
+                                    r#"
+                                    INSERT OR REPLACE INTO track_sources
+                                    (track_id, service_id, service_track_id, format, bitrate, quality_score, available)
+                                    VALUES (?, ?, ?, 'AAC', 256, NULL, 1)
+                                    "#,
+                                )
+                                .bind(track_id)
+                                .bind(service_id)
+                                .bind(track.source_track_id())
+                                .execute(&mut *conn),
+                            )
+                            .await;
+
+                            Ok(Some((
                                 track_id,
-                                collection: crate::services::library_membership::MembershipCollection::Playlist,
-                                collection_id: Some(playlist_db_id),
-                                provider_item: Some(track.id.clone()),
-                                added_at: track_attrs
-                                    .date_added
-                                    .clone()
-                                    .or_else(|| attrs.date_added.clone()),
-                            },
-                        ),
-                    )
-                    .await;
+                                playlist_added_at,
+                                result.rows_affected() > 0,
+                            )))
+                        })
+                    },
+                )
+                .await?;
 
-                    let normalized_date = crate::services::import_pagination::normalize_added_at(
-                        track_attrs
-                            .date_added
-                            .as_deref()
-                            .or(attrs.date_added.as_deref()),
-                    );
-
-                    let result = sqlx::query(
-                        r#"
-                        INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
-                        VALUES (?, ?, 1, 0, ?)
-                        ON CONFLICT(account_id, track_id) DO UPDATE SET
-                            is_liked = 1,
-                            added_at = CASE
-                                WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
-                                ELSE library_entries.added_at
-                            END
-                        "#
-                    )
-                    .bind(account_id)
-                    .bind(track_id)
-                    .bind(&normalized_date)
-                    .execute(db)
-                    .await
-                    .map_err(|e| format!("DB error: {}", e))?;
-
-                    // L00 (#97): pertenencia de favorito espejo de la
-                    // library_entries (is_liked=1) que este importador
-                    // escribe para cada pista de playlist.
-                    let _ = crate::db::write_or_log(
-                        "import_playlists",
-                        crate::services::library_membership::record_membership(
-                            db,
-                            &crate::services::library_membership::MembershipWrite {
-                                account_id,
-                                track_id,
-                                collection: crate::services::library_membership::MembershipCollection::Favorite,
-                                collection_id: None,
-                                provider_item: Some(track.id.clone()),
-                                added_at: track_attrs
-                                    .date_added
-                                    .clone()
-                                    .or_else(|| attrs.date_added.clone()),
-                            },
-                        ),
-                    )
-                    .await;
-
-                    if result.rows_affected() > 0 {
-                        imported += 1;
-                    } else {
-                        skipped += 1;
+                for outcome in outcomes {
+                    match outcome {
+                        Ok(Some((track_id, playlist_added_at, is_imported))) => {
+                            provider_tracks.push((track_id, playlist_added_at));
+                            if is_imported {
+                                imported += 1;
+                            } else {
+                                skipped += 1;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            tracing::warn!(
+                                "Apple Music: Failed to import track in playlist '{}': {}",
+                                playlist_name,
+                                e
+                            );
+                            skipped += 1;
+                        }
                     }
-
-                    let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                        r#"
-                        INSERT OR REPLACE INTO track_sources
-                        (track_id, service_id, service_track_id, format, bitrate, quality_score, available)
-                        VALUES (?, ?, ?, 'AAC', 256, NULL, 1)
-                        "#,
-                    )
-                    .bind(track_id)
-                    .bind(service_id)
-                    .bind(track.source_track_id())
-                    .execute(db)
-                    )
-                    .await;
                 }
 
                 if let Err(error) =
@@ -1509,11 +1606,39 @@ impl AppleMusicClient {
         crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
+    pub async fn get_or_create_artist_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        name: &str,
+    ) -> Result<i64, String> {
+        crate::services::catalog_upsert::get_or_create_artist_conn(
+            conn,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+        )
+        .await
+    }
+
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
         crate::services::catalog_upsert::get_or_create_artist(
             db,
             name,
             crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+        )
+        .await
+    }
+
+    pub async fn get_or_create_album_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        title: &str,
+        primary_artist_id: i64,
+    ) -> Result<i64, String> {
+        crate::services::catalog_upsert::get_or_create_album_by_title_conn(
+            conn,
+            title,
+            primary_artist_id,
+            "get_or_create_album",
         )
         .await
     }
@@ -1550,6 +1675,24 @@ impl AppleMusicClient {
             attrs.upc.as_deref(),
             attrs.release_date.as_deref(),
             attrs.track_count,
+        )
+        .await
+    }
+
+    pub async fn get_or_create_track_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        attrs: &AppleMusicTrackAttributes,
+        album_id: Option<i64>,
+    ) -> Result<i64, String> {
+        let clean_track_title = syncify_core_domain::metadata::sanitize_track_title(&attrs.name);
+        crate::services::catalog_upsert::get_or_create_basic_track_by_isrc_conn(
+            conn,
+            &clean_track_title,
+            album_id,
+            attrs.duration_in_millis,
+            attrs.isrc.as_deref(),
+            None,
         )
         .await
     }

@@ -6,6 +6,8 @@
 mod album_stubs_and_placeholders_test;
 #[path = "../ambiguous_source_dedupe_test.rs"]
 mod ambiguous_source_dedupe_test;
+#[path = "../apple_music_qobuz_batched_writes_test.rs"]
+mod apple_music_qobuz_batched_writes_test;
 #[path = "../apple_music_unified_contract_test.rs"]
 mod apple_music_unified_contract_test;
 #[path = "../concurrency_immediate_tx_test.rs"]

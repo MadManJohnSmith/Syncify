@@ -828,167 +828,221 @@ impl QobuzClient {
                 break;
             }
 
-            for track in &page.tracks.items {
-                // Get or create artist (TASK-68: isolate technical role prefixes from artist name)
-                let raw_artist_name = track
-                    .performer
-                    .as_ref()
-                    .and_then(|a| a.name.clone())
-                    .unwrap_or_default();
-                let (clean_artist_name, perf_role) =
-                    syncify_core_domain::metadata::parse_credit_role_and_name(
-                        &raw_artist_name,
-                        "performer",
-                    );
-                let artist_name = if !clean_artist_name.is_empty() {
-                    clean_artist_name
-                } else {
-                    syncify_core_domain::metadata::sanitize_artist_name(&raw_artist_name)
-                };
-                let artist_id = self.get_or_create_artist(db, &artist_name).await?;
-
-                // Get or create album (if present)
-                let album_id = if let Some(ref album) = track.album {
-                    Some(self.get_or_create_album(db, album, artist_id).await?)
-                } else {
-                    None
-                };
-
-                // Get or create track
-                let track_id = self.get_or_create_track(db, track, album_id).await?;
-                // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
-                // se le liga y no queda vacía (reglas #44 para el disco original).
-                if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
-                    let incoming_is_original = album
-                        .release_type
-                        .as_deref()
-                        .is_some_and(|t| t.eq_ignore_ascii_case("album"));
-                    crate::services::orphan_albums::settle_imported_track_album(
-                        db,
-                        track_id,
-                        album_db_id,
-                        incoming_is_original,
-                    )
-                    .await?;
-                }
-
-                // Link artist to track
-                let _ = crate::db::write_or_log("import_library", sqlx::query(
-                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
-                )
-                .bind(track_id)
-                .bind(artist_id)
-                .execute(db)).await;
-
-                // TASK-68: If performer had an explicit technical role, register in track_credits
-                if syncify_core_domain::metadata::is_technical_role(&perf_role) {
-                    let _ = crate::db::write_or_log("import_library", sqlx::query(
-                        "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
-                    )
-                    .bind(track_id)
-                    .bind(artist_id)
-                    .bind(&perf_role)
-                    .execute(db)).await;
-                }
-
-                // TASK-68: Register performers in track_credits
-                if let Some(ref performers_str) = track.performers {
-                    for (p_name, p_role) in syncify_core_domain::metadata::parse_credits_string(
-                        performers_str,
-                        "performer",
-                    ) {
-                        if let Ok(p_artist_id) = self.get_or_create_artist(db, &p_name).await {
-                            let _ = crate::db::write_or_log("import_library", sqlx::query(
-                                "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
-                            )
-                            .bind(track_id)
-                            .bind(p_artist_id)
-                            .bind(&p_role)
-                            .execute(db)).await;
-                        }
-                    }
-                }
-
-                // TASK-68: Register composer in track_credits
-                if let Some(ref composer_obj) = track.composer {
-                    if let Some(ref comp_name_raw) = composer_obj.name {
-                        let (c_name, c_role) =
+            let outcomes = crate::sync::batch::run_chunked_immediate_tx(
+                db,
+                "qobuz_import_library",
+                crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                self,
+                &page.tracks.items,
+                |conn, client, _idx, track| {
+                    Box::pin(async move {
+                        // Get or create artist (TASK-68: isolate technical role prefixes from artist name)
+                        let raw_artist_name = track
+                            .performer
+                            .as_ref()
+                            .and_then(|a| a.name.clone())
+                            .unwrap_or_default();
+                        let (clean_artist_name, perf_role) =
                             syncify_core_domain::metadata::parse_credit_role_and_name(
-                                comp_name_raw,
-                                "composer",
+                                &raw_artist_name,
+                                "performer",
                             );
-                        if let Ok(c_artist_id) = self.get_or_create_artist(db, &c_name).await {
-                            let _ = crate::db::write_or_log("import_library", sqlx::query(
-                                "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
+                        let artist_name = if !clean_artist_name.is_empty() {
+                            clean_artist_name
+                        } else {
+                            syncify_core_domain::metadata::sanitize_artist_name(&raw_artist_name)
+                        };
+                        let artist_id = client.get_or_create_artist_conn(conn, &artist_name).await?;
+
+                        // Get or create album (if present)
+                        let album_id = if let Some(ref album) = track.album {
+                            Some(
+                                client
+                                    .get_or_create_album_conn(conn, album, artist_id)
+                                    .await?,
+                            )
+                        } else {
+                            None
+                        };
+
+                        // Get or create track
+                        let track_id = client.get_or_create_track_conn(conn, track, album_id).await?;
+                        // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                        // se le liga y no queda vacía (reglas #44 para el disco original).
+                        if let (Some(album_db_id), Some(album)) = (album_id, track.album.as_ref()) {
+                            let incoming_is_original = album
+                                .release_type
+                                .as_deref()
+                                .is_some_and(|t| t.eq_ignore_ascii_case("album"));
+                            crate::services::orphan_albums::settle_imported_track_album_conn(
+                                conn,
+                                track_id,
+                                album_db_id,
+                                incoming_is_original,
+                            )
+                            .await?;
+                        }
+
+                        // Link artist to track
+                        let _ = crate::db::write_or_log(
+                            "import_library",
+                            sqlx::query(
+                                "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
                             )
                             .bind(track_id)
-                            .bind(c_artist_id)
-                            .bind(&c_role)
-                            .execute(db)).await;
-                        }
-                    }
-                }
+                            .bind(artist_id)
+                            .execute(&mut *conn),
+                        )
+                        .await;
 
-                // F4.3: Detect featured artists in track title and link with role = 'featured'
-                let track_title = track.title.as_deref().unwrap_or("");
-                for feat_name in
-                    syncify_core_domain::metadata::extract_featured_artists(track_title)
-                {
-                    if let Ok(feat_artist_id) = self.get_or_create_artist(db, &feat_name).await {
-                        if feat_artist_id != artist_id {
-                            let _ = crate::db::write_or_log("import_library", sqlx::query(
-                                "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')"
+                        // TASK-68: If performer had an explicit technical role, register in track_credits
+                        if syncify_core_domain::metadata::is_technical_role(&perf_role) {
+                            let _ = crate::db::write_or_log(
+                                "import_library",
+                                sqlx::query(
+                                    "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                )
+                                .bind(track_id)
+                                .bind(artist_id)
+                                .bind(&perf_role)
+                                .execute(&mut *conn),
+                            )
+                            .await;
+                        }
+
+                        // TASK-68: Register performers in track_credits
+                        if let Some(ref performers_str) = track.performers {
+                            for (p_name, p_role) in
+                                syncify_core_domain::metadata::parse_credits_string(
+                                    performers_str,
+                                    "performer",
+                                )
+                            {
+                                if let Ok(p_artist_id) =
+                                    client.get_or_create_artist_conn(conn, &p_name).await
+                                {
+                                    let _ = crate::db::write_or_log(
+                                        "import_library",
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                        )
+                                        .bind(track_id)
+                                        .bind(p_artist_id)
+                                        .bind(&p_role)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+
+                        // TASK-68: Register composer in track_credits
+                        if let Some(ref composer_obj) = track.composer {
+                            if let Some(ref comp_name_raw) = composer_obj.name {
+                                let (c_name, c_role) =
+                                    syncify_core_domain::metadata::parse_credit_role_and_name(
+                                        comp_name_raw,
+                                        "composer",
+                                    );
+                                if let Ok(c_artist_id) =
+                                    client.get_or_create_artist_conn(conn, &c_name).await
+                                {
+                                    let _ = crate::db::write_or_log(
+                                        "import_library",
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                        )
+                                        .bind(track_id)
+                                        .bind(c_artist_id)
+                                        .bind(&c_role)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+
+                        // F4.3: Detect featured artists in track title and link with role = 'featured'
+                        let track_title = track.title.as_deref().unwrap_or("");
+                        for feat_name in
+                            syncify_core_domain::metadata::extract_featured_artists(track_title)
+                        {
+                            if let Ok(feat_artist_id) =
+                                client.get_or_create_artist_conn(conn, &feat_name).await
+                            {
+                                if feat_artist_id != artist_id {
+                                    let _ = crate::db::write_or_log(
+                                        "import_library",
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')",
+                                        )
+                                        .bind(track_id)
+                                        .bind(feat_artist_id)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+
+                        // Add to library entry with normalized added_at (TASK-108: never NULL or 1970)
+                        let now_date =
+                            crate::services::import_pagination::normalize_added_at(None);
+                        let result = sqlx::query(
+                            r#"
+                            INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
+                            VALUES (?, ?, 1, 0, ?)
+                            ON CONFLICT(account_id, track_id) DO UPDATE SET
+                                is_liked = 1,
+                                added_at = CASE
+                                    WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
+                                    ELSE library_entries.added_at
+                                END
+                            "#,
+                        )
+                        .bind(account_id)
+                        .bind(track_id)
+                        .bind(&now_date)
+                        .execute(&mut *conn)
+                        .await
+                        .map_err(|e| format!("DB error: {}", e))?;
+
+                        // Add track source with quality info
+                        let quality_score = client.compute_quality_score(track);
+                        let _ = crate::db::write_or_log(
+                            "import_library",
+                            sqlx::query(
+                                r#"
+                                INSERT OR REPLACE INTO track_sources
+                                (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available)
+                                VALUES (?, ?, ?, 'FLAC', ?, ?, ?, 1)
+                                "#,
                             )
                             .bind(track_id)
-                            .bind(feat_artist_id)
-                            .execute(db)).await;
-                        }
+                            .bind(qobuz_service_id)
+                            .bind(track.id.to_string())
+                            .bind(track.maximum_bit_depth)
+                            .bind(track.maximum_sampling_rate.map(|r| (r * 1000.0) as i32))
+                            .bind(quality_score)
+                            .execute(&mut *conn),
+                        )
+                        .await;
+
+                        Ok(result.rows_affected() > 0)
+                    })
+                },
+            )
+            .await?;
+
+            for outcome in outcomes {
+                match outcome {
+                    Ok(true) => imported += 1,
+                    Ok(false) => skipped += 1,
+                    Err(e) => {
+                        tracing::warn!("Qobuz: Failed to import library track: {}", e);
+                        skipped += 1;
                     }
                 }
-
-                // Add to library entry with normalized added_at (TASK-108: never NULL or 1970)
-                let now_date = crate::services::import_pagination::normalize_added_at(None);
-                let result = sqlx::query(
-                    r#"
-                    INSERT INTO library_entries (account_id, track_id, is_liked, is_purchased, added_at)
-                    VALUES (?, ?, 1, 0, ?)
-                    ON CONFLICT(account_id, track_id) DO UPDATE SET
-                        is_liked = 1,
-                        added_at = CASE
-                            WHEN library_entries.added_at IS NULL OR library_entries.added_at LIKE '1970-01-01%' THEN excluded.added_at
-                            ELSE library_entries.added_at
-                        END
-                    "#
-                )
-                .bind(account_id)
-                .bind(track_id)
-                .bind(&now_date)
-                .execute(db)
-                .await
-                .map_err(|e| format!("DB error: {}", e))?;
-
-                if result.rows_affected() > 0 {
-                    imported += 1;
-                } else {
-                    skipped += 1;
-                }
-
-                // Add track source with quality info
-                let quality_score = self.compute_quality_score(track);
-                let _ = crate::db::write_or_log("import_library", sqlx::query(
-                    r#"
-                    INSERT OR REPLACE INTO track_sources
-                    (track_id, service_id, service_track_id, format, bit_depth, sample_rate, quality_score, available)
-                    VALUES (?, ?, ?, 'FLAC', ?, ?, ?, 1)
-                    "#
-                )
-                .bind(track_id)
-                .bind(qobuz_service_id)
-                .bind(track.id.to_string())
-                .bind(track.maximum_bit_depth)
-                .bind(track.maximum_sampling_rate.map(|r| (r * 1000.0) as i32))
-                .bind(quality_score)
-                .execute(db)).await;
             }
 
             offset += limit;
@@ -1233,6 +1287,19 @@ impl QobuzClient {
         crate::services::catalog_upsert::get_service_id(db, name).await
     }
 
+    pub async fn get_or_create_artist_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        name: &str,
+    ) -> Result<i64, String> {
+        crate::services::catalog_upsert::get_or_create_artist_conn(
+            conn,
+            name,
+            crate::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+        )
+        .await
+    }
+
     pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
         crate::services::catalog_upsert::get_or_create_artist(
             db,
@@ -1242,6 +1309,16 @@ impl QobuzClient {
         .await
     }
 
+    pub async fn get_or_create_album_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        album: &QobuzAlbum,
+        primary_artist_id: i64,
+    ) -> Result<i64, String> {
+        crate::services::catalog_upsert::upsert_qobuz_album_conn(conn, album, primary_artist_id)
+            .await
+    }
+
     pub async fn get_or_create_album(
         &self,
         db: &SqlitePool,
@@ -1249,6 +1326,15 @@ impl QobuzClient {
         primary_artist_id: i64,
     ) -> Result<i64, String> {
         crate::services::catalog_upsert::upsert_qobuz_album(db, album, primary_artist_id).await
+    }
+
+    pub async fn get_or_create_track_conn(
+        &self,
+        conn: &mut sqlx::SqliteConnection,
+        track: &QobuzTrack,
+        album_id: Option<i64>,
+    ) -> Result<i64, String> {
+        crate::services::catalog_upsert::get_or_create_qobuz_track_conn(conn, track, album_id).await
     }
 
     pub async fn get_or_create_track(
@@ -1502,125 +1588,190 @@ impl QobuzClient {
                         };
 
                         let page_len = tracks.items.len();
-                        for track in &tracks.items {
-                            let process = async {
-                                let raw_artist_name = track
-                                    .performer
-                                    .as_ref()
-                                    .and_then(|a| a.name.clone())
-                                    .unwrap_or_else(|| "Unknown".to_string());
-                                let (clean_artist_name, perf_role) =
-                                    syncify_core_domain::metadata::parse_credit_role_and_name(
-                                        &raw_artist_name,
-                                        "performer",
-                                    );
-                                let is_tech_role =
-                                    syncify_core_domain::metadata::is_technical_role(&perf_role);
-                                let artist_name = if !clean_artist_name.is_empty() {
-                                    clean_artist_name
-                                } else {
-                                    syncify_core_domain::metadata::sanitize_artist_name(
-                                        &raw_artist_name,
-                                    )
-                                };
-                                let artist_id = self.get_or_create_artist(db, &artist_name).await?;
-                                let album_id = if let Some(ref album) = track.album {
-                                    Some(self.get_or_create_album(db, album, artist_id).await?)
-                                } else {
-                                    None
-                                };
-                                let track_id =
-                                    self.get_or_create_track(db, track, album_id).await?;
-                                // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
-                                // se le liga y no queda vacía (reglas #44 para el disco original).
-                                if let (Some(album_db_id), Some(album)) =
-                                    (album_id, track.album.as_ref())
-                                {
-                                    let incoming_is_original = album
-                                        .release_type
-                                        .as_deref()
-                                        .is_some_and(|t| t.eq_ignore_ascii_case("album"));
-                                    crate::services::orphan_albums::settle_imported_track_album(
-                                        db,
-                                        track_id,
-                                        album_db_id,
-                                        incoming_is_original,
-                                    )
-                                    .await?;
-                                }
-                                let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                        "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
-                                    ).bind(track_id).bind(artist_id).execute(db)).await;
-
-                                if is_tech_role {
-                                    let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                            "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
-                                        ).bind(track_id).bind(artist_id).bind(&perf_role).execute(db)).await;
-                                }
-
-                                // TASK-68: Register performers in track_credits
-                                if let Some(ref performers_str) = track.performers {
-                                    for (p_name, p_role) in
-                                        syncify_core_domain::metadata::parse_credits_string(
-                                            performers_str,
+                        let base_position = track_position;
+                        let outcomes = crate::sync::batch::run_chunked_immediate_tx(
+                            db,
+                            "qobuz_import_playlists",
+                            crate::sync::batch::ENRICHMENT_CHUNK_SIZE,
+                            self,
+                            &tracks.items,
+                            |conn, client, rel_idx, track| {
+                                let pos = base_position + rel_idx as i32;
+                                Box::pin(async move {
+                                    let raw_artist_name = track
+                                        .performer
+                                        .as_ref()
+                                        .and_then(|a| a.name.clone())
+                                        .unwrap_or_else(|| "Unknown".to_string());
+                                    let (clean_artist_name, perf_role) =
+                                        syncify_core_domain::metadata::parse_credit_role_and_name(
+                                            &raw_artist_name,
                                             "performer",
+                                        );
+                                    let is_tech_role =
+                                        syncify_core_domain::metadata::is_technical_role(
+                                            &perf_role,
+                                        );
+                                    let artist_name = if !clean_artist_name.is_empty() {
+                                        clean_artist_name
+                                    } else {
+                                        syncify_core_domain::metadata::sanitize_artist_name(
+                                            &raw_artist_name,
+                                        )
+                                    };
+                                    let artist_id =
+                                        client.get_or_create_artist_conn(conn, &artist_name).await?;
+                                    let album_id = if let Some(ref album) = track.album {
+                                        Some(
+                                            client
+                                                .get_or_create_album_conn(conn, album, artist_id)
+                                                .await?,
+                                        )
+                                    } else {
+                                        None
+                                    };
+                                    let track_id =
+                                        client.get_or_create_track_conn(conn, track, album_id).await?;
+                                    // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
+                                    // se le liga y no queda vacía (reglas #44 para el disco original).
+                                    if let (Some(album_db_id), Some(album)) =
+                                        (album_id, track.album.as_ref())
+                                    {
+                                        let incoming_is_original = album
+                                            .release_type
+                                            .as_deref()
+                                            .is_some_and(|t| t.eq_ignore_ascii_case("album"));
+                                        crate::services::orphan_albums::settle_imported_track_album_conn(
+                                            conn,
+                                            track_id,
+                                            album_db_id,
+                                            incoming_is_original,
+                                        )
+                                        .await?;
+                                    }
+                                    let _ = crate::db::write_or_log(
+                                        "import_playlists",
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')",
+                                        )
+                                        .bind(track_id)
+                                        .bind(artist_id)
+                                        .execute(&mut *conn),
+                                    )
+                                    .await;
+
+                                    if is_tech_role {
+                                        let _ = crate::db::write_or_log(
+                                            "import_playlists",
+                                            sqlx::query(
+                                                "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                            )
+                                            .bind(track_id)
+                                            .bind(artist_id)
+                                            .bind(&perf_role)
+                                            .execute(&mut *conn),
+                                        )
+                                        .await;
+                                    }
+
+                                    // TASK-68: Register performers in track_credits
+                                    if let Some(ref performers_str) = track.performers {
+                                        for (p_name, p_role) in
+                                            syncify_core_domain::metadata::parse_credits_string(
+                                                performers_str,
+                                                "performer",
+                                            )
+                                        {
+                                            if let Ok(p_artist_id) =
+                                                client.get_or_create_artist_conn(conn, &p_name).await
+                                            {
+                                                let _ = crate::db::write_or_log(
+                                                    "import_playlists",
+                                                    sqlx::query(
+                                                        "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                                    )
+                                                    .bind(track_id)
+                                                    .bind(p_artist_id)
+                                                    .bind(&p_role)
+                                                    .execute(&mut *conn),
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+
+                                    // TASK-68: Register composer in track_credits
+                                    if let Some(ref composer_obj) = track.composer {
+                                        if let Some(ref comp_name_raw) = composer_obj.name {
+                                            let (c_name, c_role) = syncify_core_domain::metadata::parse_credit_role_and_name(comp_name_raw, "composer");
+                                            if let Ok(c_artist_id) =
+                                                client.get_or_create_artist_conn(conn, &c_name).await
+                                            {
+                                                let _ = crate::db::write_or_log(
+                                                    "import_playlists",
+                                                    sqlx::query(
+                                                        "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)",
+                                                    )
+                                                    .bind(track_id)
+                                                    .bind(c_artist_id)
+                                                    .bind(&c_role)
+                                                    .execute(&mut *conn),
+                                                )
+                                                .await;
+                                            }
+                                        }
+                                    }
+
+                                    // F4.3: Detect featured artists in track title and link with role = 'featured'
+                                    let track_title = track.title.as_deref().unwrap_or("");
+                                    for feat_name in
+                                        syncify_core_domain::metadata::extract_featured_artists(
+                                            track_title,
                                         )
                                     {
-                                        if let Ok(p_artist_id) =
-                                            self.get_or_create_artist(db, &p_name).await
+                                        if let Ok(feat_artist_id) =
+                                            client.get_or_create_artist_conn(conn, &feat_name).await
                                         {
-                                            let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                                    "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
-                                                ).bind(track_id).bind(p_artist_id).bind(&p_role).execute(db)).await;
+                                            if feat_artist_id != artist_id {
+                                                let _ = crate::db::write_or_log(
+                                                    "import_playlists",
+                                                    sqlx::query(
+                                                        "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')",
+                                                    )
+                                                    .bind(track_id)
+                                                    .bind(feat_artist_id)
+                                                    .execute(&mut *conn),
+                                                )
+                                                .await;
+                                            }
                                         }
                                     }
-                                }
-
-                                // TASK-68: Register composer in track_credits
-                                if let Some(ref composer_obj) = track.composer {
-                                    if let Some(ref comp_name_raw) = composer_obj.name {
-                                        let (c_name, c_role) = syncify_core_domain::metadata::parse_credit_role_and_name(comp_name_raw, "composer");
-                                        if let Ok(c_artist_id) =
-                                            self.get_or_create_artist(db, &c_name).await
-                                        {
-                                            let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                                    "INSERT OR IGNORE INTO track_credits (track_id, artist_id, role) VALUES (?, ?, ?)"
-                                                ).bind(track_id).bind(c_artist_id).bind(&c_role).execute(db)).await;
-                                        }
-                                    }
-                                }
-
-                                // F4.3: Detect featured artists in track title and link with role = 'featured'
-                                let track_title = track.title.as_deref().unwrap_or("");
-                                for feat_name in
-                                    syncify_core_domain::metadata::extract_featured_artists(
-                                        track_title,
+                                    let _ = crate::db::write_or_log(
+                                        "import_playlists",
+                                        sqlx::query(
+                                            "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)",
+                                        )
+                                        .bind(pid)
+                                        .bind(track_id)
+                                        .bind(pos)
+                                        .execute(&mut *conn),
                                     )
-                                {
-                                    if let Ok(feat_artist_id) =
-                                        self.get_or_create_artist(db, &feat_name).await
-                                    {
-                                        if feat_artist_id != artist_id {
-                                            let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                                    "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'featured')"
-                                                ).bind(track_id).bind(feat_artist_id).execute(db)).await;
-                                        }
-                                    }
-                                }
-                                let _ = crate::db::write_or_log("import_playlists", sqlx::query(
-                                        "INSERT OR IGNORE INTO playlist_tracks (playlist_id, track_id, position) VALUES (?, ?, ?)"
-                                    ).bind(pid).bind(track_id).bind(track_position).execute(db)).await;
-                                Ok::<(), String>(())
-                            };
-                            if let Err(e) = process.await {
+                                    .await;
+                                    Ok(())
+                                })
+                            },
+                        )
+                        .await?;
+                        for outcome in outcomes {
+                            if let Err(e) = outcome {
                                 tracing::warn!(
                                     "Qobuz: Failed to import track in playlist '{}': {}",
                                     playlist.name,
                                     e
                                 );
                             }
-                            track_position += 1;
                         }
+                        track_position += page_len as i32;
 
                         track_offset += track_limit;
                         if page_len < track_limit as usize {

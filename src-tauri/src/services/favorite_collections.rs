@@ -69,11 +69,10 @@ pub async fn record_favorite_album(
     Ok(true)
 }
 
-/// Registra un artista seguido de la cuenta; el nombre va en `title`, que es
-/// lo que lee la migración. Devuelve `false` sin escribir cuando el proveedor
-/// no dio id.
-pub async fn record_favorite_artist(
-    db: &SqlitePool,
+/// Registra un artista seguido de la cuenta dentro de una conexión o
+/// transacción abierta.
+pub async fn record_favorite_artist_conn(
+    conn: &mut sqlx::SqliteConnection,
     account_id: i64,
     service_id: i64,
     provider_artist_id: &str,
@@ -98,9 +97,23 @@ pub async fn record_favorite_artist(
     .bind(provider_artist_id)
     .bind(name)
     .bind(name)
-    .execute(db)
+    .execute(&mut *conn)
     .await?;
     Ok(true)
+}
+
+/// Registra un artista seguido de la cuenta; el nombre va en `title`, que es
+/// lo que lee la migración. Devuelve `false` sin escribir cuando el proveedor
+/// no dio id.
+pub async fn record_favorite_artist(
+    db: &SqlitePool,
+    account_id: i64,
+    service_id: i64,
+    provider_artist_id: &str,
+    name: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut conn = db.acquire().await?;
+    record_favorite_artist_conn(&mut conn, account_id, service_id, provider_artist_id, name).await
 }
 
 #[cfg(test)]
