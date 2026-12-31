@@ -19,6 +19,7 @@ from services._browser_auth_session import (
     WEBDRIVER_INIT_SCRIPT,
     open_browser_auth_session,
 )
+from services._legacy_cache import scrub_json_cache_keys
 
 
 def cookie_names(cookies: dict[str, Any]) -> list:
@@ -157,21 +158,10 @@ class QobuzAuth:
         self._captured_credentials = None
         if self.credentials_file and self.credentials_file.exists():
             try:
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-                
-                modified = False
-                if "qobuz_session" in cache:
-                    del cache["qobuz_session"]
-                    modified = True
-                if "qobuz" in cache:
-                    del cache["qobuz"]
-                    modified = True
-                    
-                if modified:
-                    with open(self.credentials_file, 'w') as f:
-                        json.dump(cache, f, indent=2)
-            
+                scrub_json_cache_keys(
+                    self.credentials_file,
+                    ("qobuz_session", "qobuz"),
+                )
                 self._log("Session cleared")
                 return True
             except Exception as e:

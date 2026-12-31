@@ -6,7 +6,6 @@ Opens a browser for user to log in to SoundCloud, then extracts the OAuth token.
 
 import asyncio
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any
@@ -16,6 +15,7 @@ from services._browser_auth_session import (
     PlaywrightNotInstalledError,
     open_browser_auth_session,
 )
+from services._legacy_cache import scrub_json_cache_keys
 
 # Anti-detection (FIX 2026-08-25 after the "You have been blocked" block):
 # we hide the classic webdriver signals.
@@ -55,13 +55,6 @@ class SoundCloudAuth:
     def _log(self, message: str):
         if self.verbose:
             print(f"[SoundCloud Auth] {message}", flush=True)
-    
-    def _write_cache(self, cache: dict[str, Any]) -> None:
-        """Escribe la caché solo legible por su dueño (0600), también si ya existía."""
-        fd = os.open(self.credentials_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        os.chmod(self.credentials_file, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump(cache, f, indent=2)
 
     def get_stored_token(self) -> str | None:
         """Get stored OAuth token from memory."""
@@ -81,21 +74,11 @@ class SoundCloudAuth:
     def clear_token(self) -> bool:
         """Clear stored OAuth token (logout) and scrub any legacy cache entry."""
         self._token = None
-        if self.credentials_file and self.credentials_file.exists():
-            try:
-                with open(self.credentials_file) as f:
-                    cache = json.load(f)
-                
-                if "soundcloud" in cache:
-                    del cache["soundcloud"]
-                    
-                    self._write_cache(cache)
-                
-                self._log("Token cleared")
-                return True
-            except Exception as e:
-                self._log(f"Error clearing token: {e}")
-                return False
+        try:
+            scrub_json_cache_keys(self.credentials_file, ("soundcloud",))
+        except Exception as e:
+            self._log(f"Error clearing token: {e}")
+            return False
         self._log("Token cleared")
         return True
     

@@ -6,7 +6,6 @@ then captures the media-user-token cookie for use with the Apple Music API.
 """
 
 import asyncio
-import json
 import re
 import time
 from pathlib import Path
@@ -17,6 +16,7 @@ from services._browser_auth_session import (
     PlaywrightNotInstalledError,
     open_browser_auth_session,
 )
+from services._legacy_cache import scrub_json_cache_keys
 
 
 class AppleMusicAuth:
@@ -70,23 +70,15 @@ class AppleMusicAuth:
         """Clear the stored token (logout) and scrub any legacy plaintext keys."""
         self._cached_token = None
         self._access_token = None
-        if self.settings_file and self.settings_file.exists():
-            try:
-                with open(self.settings_file) as f:
-                    settings = json.load(f)
-                modified = False
-                for key in ("apple_music_token", "apple_music_dev_token"):
-                    if key in settings:
-                        del settings[key]
-                        modified = True
-                if modified:
-                    with open(self.settings_file, 'w') as f:
-                        json.dump(settings, f, indent=2)
-                return True
-            except Exception as e:
-                self._log(f"Error clearing token: {e}")
-                return False
-        return True
+        try:
+            scrub_json_cache_keys(
+                self.settings_file,
+                ("apple_music_token", "apple_music_dev_token"),
+            )
+            return True
+        except Exception as e:
+            self._log(f"Error clearing token: {e}")
+            return False
     
     def _fetch_access_token(self) -> str | None:
         """Fallback: extract the Apple developer JWT from the site using requests.
