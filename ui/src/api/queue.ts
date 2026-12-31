@@ -101,6 +101,12 @@ export interface QueueHistoryQuery {
     beforeId?: number;
     /** Texto buscado en título, artista, álbum, servicio y error. */
     search?: string;
+    /** Solo filas de este trabajo de descarga. */
+    jobId?: number;
+    /** Solo filas del servicio indicado (normalizado en minúsculas). */
+    service?: string;
+    /** Solo filas `failed` cuya clase de fallo coincide (incluyendo `unknown`). */
+    failureClasses?: string[];
 }
 
 /**

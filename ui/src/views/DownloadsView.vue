@@ -232,8 +232,8 @@
         </div>
 
         <div ref="listRef" class="download-list relative min-h-0 flex-1 overflow-y-auto" data-testid="download-list" @scroll="onListScroll">
-          <p v-if="searchCapped" class="page-gutter py-1 text-label-sm text-ink-2" role="status">
-            Showing the newest {{ SEARCH_LIMIT.toLocaleString() }} matches. Type more to narrow the search.
+          <p v-if="searchCapped" class="page-gutter py-1 text-label-sm text-ink-2" data-testid="filter-capped-notice" role="status">
+            Showing the newest {{ SEARCH_LIMIT.toLocaleString() }} matches. Narrow your search or filters to see more.
           </p>
           <DownloadsEmptyState
             v-if="!loadError && listItems.length === 0"
@@ -408,7 +408,7 @@ import { useRouter } from 'vue-router'
 import { useToast } from '@/composables/useToast'
 // R13: unified confirm (previously the native plugin-dialog, outside the window).
 import { confirm, confirmDestructive } from '@/composables/useToast'
-import { queueApi } from '@/api/queue'
+import { queueApi, type QueueHistoryQuery } from '@/api/queue'
 import { useEventBus, TauriEvents } from '@/composables/useEventBus'
 import { useDownloadSettings, DOWNLOAD_CONCURRENCY } from '@/composables/useDownloadSettings'
 import { openSearch } from '@/utils/searchEvents'
@@ -464,7 +464,7 @@ import {
   type DownloadJobProgress,
 } from '@/api/downloadJobs'
 import { accountsApi } from '@/api/accounts'
-import { causeOfClass, countByCause, UNCLASSIFIED_FAILURE, type FailureAction, type FailureCause } from '@/utils/downloadFailure'
+import { causeOfClass, classesForCause, countByCause, UNCLASSIFIED_FAILURE, type FailureAction, type FailureCause } from '@/utils/downloadFailure'
 import type { JobQuality } from '@/utils/downloadQuality'
 import {
   actionLabel,
@@ -839,10 +839,9 @@ const queuedExhausted = ref(false)
 const completedExhausted = ref(false)
 const failedExhausted = ref(false)
 const cancelledExhausted = ref(false)
-/** X-57: una búsqueda o un relleno de historial aún en vuelo. */
+/** X-57: una consulta filtrada del historial aún en vuelo. */
 const searching = ref(false)
 const searchCapped = ref(false)
-const backfilling = ref(0)
 /**
  * D-02: cursor del historial por estado — el id MÍNIMO de la última página
  * realmente cargada (las páginas van de la más nueva a la más vieja), no de lo
@@ -1018,9 +1017,11 @@ const filterTabs = computed<FilterOption[]>(() => [
   { value: 'cancelled', label: 'Cancelled', icon: ICONS.status.blocked, count: totalCancelledCount.value, testid: 'tab-cancelled' },
 ])
 
-const serviceOptions = computed(() =>
-  [...new Set(currentQueueItems().map(item => itemService(item).toLowerCase()).filter(Boolean))].sort()
-)
+const serviceOptions = computed(() => {
+  const services = new Set(currentQueueItems().map(item => itemService(item).toLowerCase()).filter(Boolean))
+  if (serviceFilter.value) services.add(serviceFilter.value)
+  return [...services].sort()
+})
 
 function matchesFilters(item: EnrichedQueueItem): boolean {
   if (jobFilter.value !== null && item.job_id !== jobFilter.value) return false
@@ -1091,7 +1092,7 @@ function clearAllFilters() {
   causeFilter.value = null
 }
 
-const isReading = computed(() => loading.value || searching.value || backfilling.value > 0)
+const isReading = computed(() => loading.value || searching.value)
 
 type EmptyVariant = 'loading' | 'filtered' | 'empty' | 'tab'
 const emptyVariant = computed<EmptyVariant>(() => {
@@ -1159,7 +1160,7 @@ watch(viewFilter, (view) => {
 
 /** «Show more» de la cola o el historial que la vista actual tiene a medias. */
 const historyFooter = computed(() => {
-  if (searchQuery.value.trim()) return []
+  if (hasActiveFilters.value) return []
   const sections = [
     { status: 'queued' as const, label: 'queued', views: ['all', 'queued'], total: totalQueuedCount.value, loaded: queuedItemsRaw.value.length, exhausted: queuedExhausted.value },
     { status: 'failed' as const, label: 'failed', views: ['all', 'failed'], total: totalFailedCount.value, loaded: failedItemsRaw.value.length, exhausted: failedExhausted.value },
@@ -1766,8 +1767,10 @@ async function fetchData() {
   loading.value = true
   loadError.value = null
   // #609-A3: la lectura reemplaza el historial cargado; una página de «Show
-  // More» en vuelo que llegue después ya no pertenece.
+  // More» o consulta filtrada en vuelo que llegue después ya no pertenece.
   bumpHistoryGeneration()
+  cancelScheduledSearch()
+  filterRequest += 1
   try {
     const [active, queued, scheduled, failed, completed, cancelled, stats, worker] = await Promise.all([
       queueApi.getQueue('downloading'),
@@ -1781,7 +1784,8 @@ async function fetchData() {
     ])
 
     setRawQueueItems(applyTerminalSeen(mergeQueueRows(active, queued, scheduled, failed, completed, cancelled)))
-    searchOnlyIds = new Set()
+    filterOnlyIds = new Set()
+    searchCapped.value = false
     queuedExhausted.value = queued.length < HISTORY_PAGE
     queuedCursor = undefined
     const pages = { complete: completed, failed, cancelled }
@@ -1793,7 +1797,13 @@ async function fetchData() {
     applyQueueStats(stats)
     workerStatus.value = worker
     if (showQueueReport.value) void loadAudit()
-    if (searchQuery.value.trim()) void searchHistory(searchQuery.value.trim())
+    const activeFilterQuery = buildServerFilterQuery()
+    if (activeFilterQuery && !relevantStatusesExhausted(activeFilterQuery)) {
+      searching.value = true
+      void queryFilteredHistory(activeFilterQuery)
+    } else {
+      searching.value = false
+    }
     await loadJobs()
   } catch (e) {
     // Without flagging it, zero counters read as "no downloads".
@@ -1838,8 +1848,8 @@ function fetchNextHistoryPage(status: PagedStatus): Promise<boolean> {
   return job
 }
 
-/** Filas que solo están cargadas porque las trajo la búsqueda. */
-let searchOnlyIds = new Set<number>()
+/** Filas que solo están cargadas porque las trajo un filtro en el backend. */
+let filterOnlyIds = new Set<number>()
 
 /** Añade las filas que la vista aún no tiene. */
 function appendUnknownRows(rows: EnrichedQueueItem[]): number[] {
@@ -1854,22 +1864,22 @@ function appendUnknownRows(rows: EnrichedQueueItem[]): number[] {
   return add.map(item => item.id)
 }
 
-/** Quita lo que trajo la búsqueda: esas filas van debajo de las páginas aún sin
+/** Quita lo que trajeron los filtros: esas filas van debajo de las páginas aún sin
  * cargar y, si se quedaran, el historial dejaría de ir de nuevo a viejo. */
-function dropSearchRows() {
-  if (searchOnlyIds.size === 0) return
-  setRawQueueItems(rawQueueItems.value.filter(item => !searchOnlyIds.has(item.id)))
-  searchOnlyIds = new Set()
+function dropFilterRows() {
+  if (filterOnlyIds.size === 0) return
+  setRawQueueItems(rawQueueItems.value.filter(item => !filterOnlyIds.has(item.id)))
+  filterOnlyIds = new Set()
 }
 
-/** Una página de historial entra por delante de los resultados de búsqueda. */
+/** Una página de historial entra por delante de los resultados de filtro. */
 function appendHistoryPage(rows: EnrichedQueueItem[]): number[] {
-  if (searchOnlyIds.size > 0) {
+  if (filterOnlyIds.size > 0) {
     const inPage = new Set(rows.map(item => item.id))
     const current = rawQueueItems.value
-    const loaded = current.filter(item => !searchOnlyIds.has(item.id))
-    const hits = current.filter(item => searchOnlyIds.has(item.id) && !inPage.has(item.id))
-    searchOnlyIds = new Set(hits.map(item => item.id))
+    const loaded = current.filter(item => !filterOnlyIds.has(item.id))
+    const hits = current.filter(item => filterOnlyIds.has(item.id) && !inPage.has(item.id))
+    filterOnlyIds = new Set(hits.map(item => item.id))
     const known = new Set(loaded.map(item => item.id))
     const added = rows.filter(item => !known.has(item.id))
     setRawQueueItems([...loaded, ...added, ...hits])
@@ -1928,34 +1938,11 @@ async function doFetchHistoryPage(status: PagedStatus): Promise<boolean> {
   }
 }
 
-/**
- * #609-A5: con un filtro activo, el historial en ventana haría que la lista
- * dijera «no hay» sobre filas que simplemente no están cargadas. Se cargan las
- * páginas restantes, una sola vez y con el mismo cursor.
- */
-const historyBackfill: Partial<Record<PagedStatus, Promise<void>>> = {}
-
-function backfillHistory(statuses: PagedStatus[]) {
-  const generation = historyGeneration
-  for (const status of statuses) {
-    if (historyBackfill[status]) continue
-    backfilling.value += 1
-    historyBackfill[status] = (async () => {
-      while (!exhaustedByStatus[status].value) {
-        if (generation !== historyGeneration) return
-        if (!(await fetchNextHistoryPage(status))) break
-      }
-    })().finally(() => {
-      delete historyBackfill[status]
-      backfilling.value -= 1
-    })
-  }
-}
-
-// D-31: el texto se busca en el backend; antes la primera tecla releía el
+// D-31: texto, trabajo, servicio y causa se filtran en el backend en una sola
+// consulta acotada; antes los filtros de trabajo/servicio/causa releían el
 // historial entero de 250 en 250.
 let searchTimer: ReturnType<typeof setTimeout> | null = null
-let searchRequest = 0
+let filterRequest = 0
 
 function cancelScheduledSearch() {
   if (searchTimer) {
@@ -1964,40 +1951,67 @@ function cancelScheduledSearch() {
   }
 }
 
-async function searchHistory(query: string) {
-  const request = ++searchRequest
+function failureClassesForCause(cause: FailureCause): string[] {
+  const fromChips = causeChips.value.find(c => c.cause === cause)?.classes
+  if (fromChips && fromChips.length > 0) return fromChips
+  return classesForCause(cause)
+}
+
+function buildServerFilterQuery(): QueueHistoryQuery | null {
+  const query: QueueHistoryQuery = {}
+  const needle = searchQuery.value.trim()
+  if (needle) query.search = needle
+  if (jobFilter.value !== null) query.jobId = jobFilter.value
+  if (serviceFilter.value) query.service = serviceFilter.value
+  if (causeFilter.value) query.failureClasses = failureClassesForCause(causeFilter.value)
+  return Object.keys(query).length > 0 ? query : null
+}
+
+function relevantStatusesExhausted(query: QueueHistoryQuery): boolean {
+  if (query.failureClasses && query.failureClasses.length > 0) {
+    return failedExhausted.value
+  }
+  return Object.values(exhaustedByStatus).every(flag => flag.value)
+}
+
+async function queryFilteredHistory(query: QueueHistoryQuery) {
+  const request = ++filterRequest
+  const generation = historyGeneration
   try {
     const rows = applyTerminalSeen(
-      await queueApi.getQueue(undefined, SEARCH_LIMIT, undefined, false, { search: query }),
+      await queueApi.getQueue(undefined, SEARCH_LIMIT, undefined, false, query),
     )
-    if (request !== searchRequest) return
+    if (request !== filterRequest || generation !== historyGeneration) return
     searchCapped.value = rows.length >= SEARCH_LIMIT
-    for (const id of appendUnknownRows(rows)) searchOnlyIds.add(id)
+    for (const id of appendUnknownRows(rows)) filterOnlyIds.add(id)
   } catch (e) {
-    if (request === searchRequest) toast.error('Could not search the queue', String(e))
+    if (request === filterRequest) toast.error('Could not search the queue', String(e))
   } finally {
-    if (request === searchRequest) searching.value = false
+    if (request === filterRequest) searching.value = false
   }
 }
 
-watch(searchQuery, (query) => {
+function syncFilteredHistory(debounce: boolean) {
   cancelScheduledSearch()
-  searchRequest += 1
+  filterRequest += 1
   searchCapped.value = false
-  dropSearchRows()
-  const needle = query.trim()
-  // Con todo el historial ya cargado, el filtro local basta.
-  searching.value = needle !== '' && !Object.values(exhaustedByStatus).every(flag => flag.value)
-  if (searching.value) searchTimer = setTimeout(() => void searchHistory(needle), SEARCH_DEBOUNCE_MS)
-})
+  dropFilterRows()
+  const query = buildServerFilterQuery()
+  // Con los estados relevantes ya cargados en memoria, el filtro local basta.
+  if (!query || relevantStatusesExhausted(query)) {
+    searching.value = false
+    return
+  }
+  searching.value = true
+  if (debounce) {
+    searchTimer = setTimeout(() => void queryFilteredHistory(query), SEARCH_DEBOUNCE_MS)
+  } else {
+    void queryFilteredHistory(query)
+  }
+}
 
-watch([jobFilter, serviceFilter], ([job, service]) => {
-  if (job !== null || service) backfillHistory(['queued', 'complete', 'failed', 'cancelled'])
-})
-
-watch(causeFilter, (cause) => {
-  if (cause) backfillHistory(['failed'])
-})
+watch(searchQuery, () => syncFilteredHistory(true))
+watch([jobFilter, serviceFilter, causeFilter], () => syncFilteredHistory(false))
 
 /**
  * Handle progress event with max 4 updates/sec per track throttling and live telemetry calculation

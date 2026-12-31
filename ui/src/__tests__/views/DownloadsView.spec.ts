@@ -784,3 +784,223 @@ describe('DownloadsView — rediseño (#766)', () => {
     wrapper.unmount()
   })
 })
+
+describe('DownloadsView — server-side job, service, and failure filters', () => {
+  interface QueueInvokeCall {
+    statusFilter?: string
+    limit?: number
+    afterId?: number
+    orderById?: boolean
+    history?: {
+      beforeId?: number
+      search?: string
+      jobId?: number
+      service?: string
+      failureClasses?: string[]
+    }
+  }
+
+  const makeRow = (id: number, status: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    track_id: 2000 + id,
+    target_title: `Track ${id}`,
+    target_artist: 'Artist',
+    target_album: 'Album',
+    service_name: 'qobuz',
+    status,
+    progress_percent: status === 'complete' ? 100 : 0,
+    error_message: null,
+    created_at: '2026-12-01T00:00:00Z',
+    ...extra,
+  })
+
+  const pageOf = (topId: number, count: number, status: string, extra: Record<string, unknown> = {}) =>
+    Array.from({ length: count }, (_, i) => makeRow(topId - i, status, extra))
+
+  function installWindowedBackend(options: {
+    completePage?: Record<string, unknown>[]
+    failedPage?: Record<string, unknown>[]
+    queuedPage?: Record<string, unknown>[]
+    filteredRows?: (history: NonNullable<QueueInvokeCall['history']>) => Record<string, unknown>[]
+    stats?: Record<string, unknown>
+    jobs?: Record<string, unknown>[]
+  }) {
+    const calls: QueueInvokeCall[] = []
+    mockInvoke((command, args) => {
+      if (command === 'get_queue') {
+        const a = (args ?? {}) as QueueInvokeCall
+        calls.push(a)
+        const h = a.history
+        if (h && (h.search || h.jobId !== undefined || h.service || h.failureClasses)) {
+          return options.filteredRows ? options.filteredRows(h) : []
+        }
+        if (a.statusFilter === 'complete') return h?.beforeId === undefined ? (options.completePage ?? []) : []
+        if (a.statusFilter === 'failed') return h?.beforeId === undefined ? (options.failedPage ?? []) : []
+        if (a.statusFilter === 'queued') return a.afterId === undefined ? (options.queuedPage ?? []) : []
+        return []
+      }
+      if (command === 'get_queue_stats') {
+        return {
+          total: 3000,
+          queued: 0,
+          downloading: 0,
+          completed: 2500,
+          failed: 500,
+          cancelled: 0,
+          paused: 0,
+          failure_classes: { timeout: 120, auth_invalid: 200, unknown: 180 },
+          ...(options.stats ?? {}),
+        }
+      }
+      if (command === 'get_worker_status') return mockWorkerStatus
+      if (command === 'get_download_jobs') {
+        return options.jobs ?? [
+          { id: 42, kind: 'album', label: 'Jazz Classics', status: 'completed', requestedCount: 10 },
+        ]
+      }
+      if (command === 'get_accounts') return []
+      return undefined
+    })
+    return calls
+  }
+
+  beforeEach(() => {
+    resetMocks()
+  })
+
+  it('issues one server-side get_queue call for jobFilter without backfill loops and drops filter-only rows on clear', async () => {
+    const deepJobRow = makeRow(12, 'complete', { job_id: 42, target_title: 'Deep Job Track' })
+    const calls = installWindowedBackend({
+      completePage: pageOf(3000, 250, 'complete', { service_name: 'qobuz' }),
+      filteredRows: (h) => (h.jobId === 42 ? [deepJobRow] : []),
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="show-more-complete"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="job-filter"]').setValue('42')
+    await flushPromises()
+
+    // Single bounded server-side query with jobId; zero cursor backfill calls.
+    const filterCalls = calls.filter((c) => c.history?.jobId !== undefined)
+    expect(filterCalls).toHaveLength(1)
+    expect(filterCalls[0]).toMatchObject({ limit: 2000, history: { jobId: 42 } })
+    expect(calls.filter((c) => c.history?.beforeId !== undefined)).toHaveLength(0)
+    expect(calls.filter((c) => c.afterId !== undefined)).toHaveLength(0)
+
+    // Deep row is rendered and history pagination footer is hidden while filtered.
+    expect(wrapper.find('[data-testid="download-row-12"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="show-more-complete"]').exists()).toBe(false)
+
+    // Clearing the job filter drops the filter-only row and restores pagination footer.
+    const jobSelect = wrapper.find('[data-testid="job-filter"]')
+    ;(jobSelect.element as HTMLSelectElement).selectedIndex = 0
+    await jobSelect.trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="download-row-12"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="show-more-complete"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('issues one server-side get_queue call for serviceFilter, keeps serviceOptions stable, and avoids backfill loops', async () => {
+    const deepTidalRow = makeRow(15, 'complete', { service_name: 'spotify', effective_service: 'tidal' })
+    const baseline = [
+      ...pageOf(3000, 249, 'complete', { service_name: 'qobuz' }),
+      makeRow(2751, 'complete', { service_name: 'tidal' }),
+    ]
+    const calls = installWindowedBackend({
+      completePage: baseline,
+      filteredRows: (h) => (h.service === 'tidal' ? [deepTidalRow] : []),
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="service-filter"]').setValue('tidal')
+    await flushPromises()
+
+    const filterCalls = calls.filter((c) => c.history?.service !== undefined)
+    expect(filterCalls).toHaveLength(1)
+    expect(filterCalls[0]).toMatchObject({ limit: 2000, history: { service: 'tidal' } })
+    expect(calls.filter((c) => c.history?.beforeId !== undefined)).toHaveLength(0)
+    expect(wrapper.find('[data-testid="download-row-15"]').exists()).toBe(true)
+
+    // Both qobuz and tidal remain selectable in the dropdown.
+    const optionValues = wrapper.findAll('[data-testid="service-filter"] option').map((o) => o.attributes('value'))
+    expect(optionValues).toEqual(['', 'qobuz', 'tidal'])
+    wrapper.unmount()
+  })
+
+  it('issues one server-side get_queue call for causeFilter including unclassified failures without backfill loops', async () => {
+    const deepNullFail = makeRow(7, 'failed', { failure_class: null })
+    const calls = installWindowedBackend({
+      failedPage: pageOf(3000, 250, 'failed', { failure_class: 'auth_invalid' }),
+      filteredRows: (h) => (h.failureClasses?.includes('unknown') ? [deepNullFail] : []),
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+
+    await wrapper.find('[data-testid="cause-other"]').trigger('click')
+    await flushPromises()
+
+    const filterCalls = calls.filter((c) => c.history?.failureClasses !== undefined)
+    expect(filterCalls).toHaveLength(1)
+    expect(filterCalls[0]?.limit).toBe(2000)
+    expect(filterCalls[0]?.history?.failureClasses).toEqual(['unknown'])
+    expect(calls.filter((c) => c.history?.beforeId !== undefined)).toHaveLength(0)
+    expect(wrapper.find('[data-testid="download-row-7"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('combines search with jobFilter in one query and shows capped notice at SEARCH_LIMIT', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const cappedRows = pageOf(2000, 2000, 'complete', { job_id: 42, target_title: 'Match Track' })
+      const calls = installWindowedBackend({
+        completePage: pageOf(5000, 250, 'complete', { job_id: 99 }),
+        filteredRows: () => cappedRows,
+      })
+
+      const wrapper = mount(DownloadsView)
+      await flushPromises()
+
+      await wrapper.find('[data-testid="job-filter"]').setValue('42')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="filter-capped-notice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="filter-capped-notice"]').text()).toMatch(/2[,.]000/)
+
+      await wrapper.find('input[placeholder*="Filter queue"]').setValue('Match')
+      await vi.runAllTimersAsync()
+      await flushPromises()
+
+      const combinedCalls = calls.filter((c) => c.history?.jobId === 42 && c.history?.search === 'Match')
+      expect(combinedCalls).toHaveLength(1)
+      expect(calls.filter((c) => c.history?.beforeId !== undefined)).toHaveLength(0)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('skips backend filter queries when relevant statuses are already exhausted in memory', async () => {
+    const calls = installWindowedBackend({
+      completePage: [makeRow(1, 'complete', { job_id: 42, service_name: 'qobuz' })],
+      failedPage: [makeRow(2, 'failed', { failure_class: 'timeout' })],
+      stats: { total: 2, queued: 0, downloading: 0, completed: 1, failed: 1, cancelled: 0 },
+    })
+
+    const wrapper = mount(DownloadsView)
+    await flushPromises()
+    const initialCalls = calls.length
+
+    await wrapper.find('[data-testid="job-filter"]').setValue('42')
+    await wrapper.find('[data-testid="service-filter"]').setValue('qobuz')
+    await wrapper.find('[data-testid="cause-timeout"]').trigger('click')
+    await flushPromises()
+
+    expect(calls.length).toBe(initialCalls)
+    wrapper.unmount()
+  })
+})

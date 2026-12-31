@@ -4473,6 +4473,17 @@ pub async fn get_queue(
     history: Option<HistoryQuery>,
     state: State<'_, AppState>,
 ) -> Result<Vec<QueueItem>, String> {
+    let newest_first = history.is_some();
+    let (before_id, search, job_id, service, failure_classes) = match history {
+        Some(h) => (
+            h.before_id,
+            h.search,
+            h.job_id,
+            h.service,
+            h.failure_classes,
+        ),
+        None => (None, None, None, None, None),
+    };
     let mut items = perform_get_queue_page(
         &state.db,
         QueuePage {
@@ -4481,9 +4492,12 @@ pub async fn get_queue(
             after_id,
             order_by_id: order_by_id.unwrap_or(false),
             ids,
-            newest_first: history.is_some(),
-            before_id: history.as_ref().and_then(|h| h.before_id),
-            search: history.and_then(|h| h.search),
+            newest_first,
+            before_id,
+            search,
+            job_id,
+            service,
+            failure_classes,
         },
     )
     .await?;
@@ -4497,6 +4511,9 @@ pub async fn get_queue(
 pub struct HistoryQuery {
     pub before_id: Option<i64>,
     pub search: Option<String>,
+    pub job_id: Option<i64>,
+    pub service: Option<String>,
+    pub failure_classes: Option<Vec<String>>,
 }
 
 /// Qué parte de la cola leer.
@@ -4514,6 +4531,12 @@ pub struct QueuePage {
     pub newest_first: bool,
     /// D-31: texto buscado en título, artista, álbum, servicio y error.
     pub search: Option<String>,
+    /// Filtro por trabajo de descarga (`download_queue.job_id`).
+    pub job_id: Option<i64>,
+    /// Filtro por servicio normalizado, siguiendo la misma cadena que `itemService`.
+    pub service: Option<String>,
+    /// Filtro por clases de fallo en filas `failed` (`NULL` mapeado a `unknown`).
+    pub failure_classes: Option<Vec<String>>,
 }
 
 /// Seudoestado: fallidas con un reintento automático aún por llegar (D-03).
@@ -4619,6 +4642,30 @@ pub async fn perform_get_queue_page(
         query
             .push(" AND dq.id IN (SELECT value FROM json_each(")
             .push_bind(serde_json::json!(ids).to_string())
+            .push("))");
+    }
+    if let Some(job_id) = page.job_id {
+        query.push(" AND dq.job_id = ").push_bind(job_id);
+    }
+    if let Some(service) = page
+        .service
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        query
+            .push(
+                " AND LOWER(COALESCE(dq.effective_service, \
+                 CASE WHEN dq.status = 'complete' THEN COALESCE(d.effective_service, ds.name) END, \
+                 dq.service_name, '')) = ",
+            )
+            .push_bind(service);
+    }
+    if let Some(classes) = page.failure_classes.filter(|c| !c.is_empty()) {
+        query
+            .push(" AND dq.status = 'failed' AND COALESCE(dq.failure_class, ")
+            .push_bind(UNCLASSIFIED_FAILURE)
+            .push(") IN (SELECT value FROM json_each(")
+            .push_bind(serde_json::json!(classes).to_string())
             .push("))");
     }
     if let Some(needle) = page
@@ -5949,5 +5996,614 @@ mod catalog_isrc_tests {
             |i| isrcs[i],
         );
         assert_eq!(with_isrc, vec![1, 0], "el ISRC del catálogo va primero");
+    }
+}
+
+#[cfg(test)]
+mod queue_filter_tests {
+    use super::{perform_get_queue_page, HistoryQuery, QueuePage};
+    use sqlx::SqlitePool;
+
+    async fn setup_db() -> SqlitePool {
+        let db = crate::db::test_migrated_memory_pool().await;
+        sqlx::query(
+            "INSERT OR IGNORE INTO services (id, name, supports_download, max_quality) \
+             VALUES (2, 'qobuz', 1, 'hires'), (3, 'tidal', 1, 'hires'), (4, 'spotify', 0, 'lossy')",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db
+    }
+
+    async fn insert_job(db: &SqlitePool, label: &str) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO download_jobs (kind, label, requested_count) VALUES ('album', ?, 1) RETURNING id",
+        )
+        .bind(label)
+        .fetch_one(db)
+        .await
+        .unwrap()
+    }
+
+    struct QueueRowSpec<'a> {
+        title: &'a str,
+        status: &'a str,
+        service_name: &'a str,
+        effective_service: Option<&'a str>,
+        job_id: Option<i64>,
+        failure_class: Option<&'a str>,
+    }
+
+    async fn insert_queue_row(db: &SqlitePool, spec: QueueRowSpec<'_>) -> (i64, i64) {
+        let track_id: i64 =
+            sqlx::query_scalar("INSERT INTO tracks (title) VALUES (?) RETURNING id")
+                .bind(spec.title)
+                .fetch_one(db)
+                .await
+                .unwrap();
+        let queue_id: i64 = sqlx::query_scalar(
+            "INSERT INTO download_queue \
+             (track_id, status, priority, position, service_name, effective_service, job_id, failure_class) \
+             VALUES (?, ?, 50, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(track_id)
+        .bind(spec.status)
+        .bind(track_id)
+        .bind(spec.service_name)
+        .bind(spec.effective_service)
+        .bind(spec.job_id)
+        .bind(spec.failure_class)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        (queue_id, track_id)
+    }
+
+    async fn titles(db: &SqlitePool, page: QueuePage) -> Vec<String> {
+        perform_get_queue_page(db, page)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|item| item.title.unwrap_or_default())
+            .collect()
+    }
+
+    #[test]
+    fn history_query_deserializes_camel_case_filter_fields() {
+        let q: HistoryQuery = serde_json::from_str(
+            r#"{"beforeId":42,"search":"miles","jobId":7,"service":"tidal","failureClasses":["timeout","unknown"]}"#,
+        )
+        .unwrap();
+        assert_eq!(q.before_id, Some(42));
+        assert_eq!(q.search.as_deref(), Some("miles"));
+        assert_eq!(q.job_id, Some(7));
+        assert_eq!(q.service.as_deref(), Some("tidal"));
+        assert_eq!(
+            q.failure_classes,
+            Some(vec!["timeout".to_string(), "unknown".to_string()])
+        );
+    }
+
+    #[tokio::test]
+    async fn filter_by_job_id_returns_only_matching_job_rows() {
+        let db = setup_db().await;
+        let job_a = insert_job(&db, "Job A").await;
+        let job_b = insert_job(&db, "Job B").await;
+
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "A1",
+                status: "complete",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: Some(job_a),
+                failure_class: None,
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "B1",
+                status: "complete",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: Some(job_b),
+                failure_class: None,
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "NoJob",
+                status: "queued",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "A2",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: Some(job_a),
+                failure_class: Some("timeout"),
+            },
+        )
+        .await;
+
+        let found = titles(
+            &db,
+            QueuePage {
+                job_id: Some(job_a),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(found, vec!["A2", "A1"]);
+    }
+
+    #[tokio::test]
+    async fn filter_by_service_follows_item_service_fallback_chain() {
+        let db = setup_db().await;
+
+        // 1. dq.effective_service wins over dq.service_name (and downloads)
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "EffectiveWins",
+                status: "complete",
+                service_name: "spotify",
+                effective_service: Some("Tidal"),
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+
+        // 2. Completed row with NULL dq.effective_service falls back to d.effective_service
+        let (_, t_dl_eff) = insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "DownloadEffective",
+                status: "complete",
+                service_name: "spotify",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, source_service_id, effective_service, file_format) \
+             VALUES (?, '/tmp/a.flac', 2, 'tidal', 'FLAC')",
+        )
+        .bind(t_dl_eff)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 3. Completed row with NULL dq.effective_service and NULL d.effective_service falls back to ds.name
+        let (_, t_dl_src) = insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "DownloadSource",
+                status: "complete",
+                service_name: "spotify",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, source_service_id, effective_service, file_format) \
+             VALUES (?, '/tmp/b.flac', 3, NULL, 'FLAC')",
+        )
+        .bind(t_dl_src)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 4. Non-complete row ignores downloads table and falls back to dq.service_name
+        let (_, t_failed) = insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "FailedServiceName",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+        sqlx::query(
+            "INSERT INTO downloads (track_id, file_path, source_service_id, effective_service, file_format) \
+             VALUES (?, '/tmp/c.flac', 3, 'tidal', 'FLAC')",
+        )
+        .bind(t_failed)
+        .execute(&db)
+        .await
+        .unwrap();
+
+        // 5. Direct dq.service_name match
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "DirectTidal",
+                status: "queued",
+                service_name: "TIDAL",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+
+        let tidal_rows = titles(
+            &db,
+            QueuePage {
+                service: Some("  TIDAL ".into()),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(
+            tidal_rows,
+            vec![
+                "DirectTidal",
+                "DownloadSource",
+                "DownloadEffective",
+                "EffectiveWins"
+            ]
+        );
+
+        let qobuz_rows = titles(
+            &db,
+            QueuePage {
+                service: Some("qobuz".into()),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(qobuz_rows, vec!["FailedServiceName"]);
+
+        // Whitespace-only service is treated as no filter.
+        let all_rows = titles(
+            &db,
+            QueuePage {
+                service: Some("   ".into()),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(all_rows.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn filter_by_failure_classes_matches_failed_and_maps_null_to_unknown() {
+        let db = setup_db().await;
+
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "TimeoutFail",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: Some("timeout"),
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "NullFail",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "AuthFail",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: Some("auth_invalid"),
+            },
+        )
+        .await;
+        // Cancelled row with failure_class must not match failure_classes filter.
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "CancelledNoProvider",
+                status: "cancelled",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: Some("no_provider"),
+            },
+        )
+        .await;
+        // Complete row with NULL failure_class must not match "unknown".
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "CompleteOk",
+                status: "complete",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: None,
+                failure_class: None,
+            },
+        )
+        .await;
+
+        let unknown_and_timeout = titles(
+            &db,
+            QueuePage {
+                failure_classes: Some(vec!["timeout".into(), "unknown".into()]),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(unknown_and_timeout, vec!["NullFail", "TimeoutFail"]);
+
+        let no_provider = titles(
+            &db,
+            QueuePage {
+                failure_classes: Some(vec!["no_provider".into()]),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert!(no_provider.is_empty());
+
+        // Empty failure_classes list is a no-op.
+        let all_rows = titles(
+            &db,
+            QueuePage {
+                failure_classes: Some(vec![]),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(all_rows.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn combined_search_and_server_filters_apply_all_predicates() {
+        let db = setup_db().await;
+        let job_1 = insert_job(&db, "Job 1").await;
+        let job_2 = insert_job(&db, "Job 2").await;
+
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "Blue in Green",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: Some("tidal"),
+                job_id: Some(job_1),
+                failure_class: Some("network_exhausted"),
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "Blue in Green (other job)",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: Some("tidal"),
+                job_id: Some(job_2),
+                failure_class: Some("network_exhausted"),
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "Blue in Green (wrong service)",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: None,
+                job_id: Some(job_1),
+                failure_class: Some("network_exhausted"),
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "Blue in Green (wrong class)",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: Some("tidal"),
+                job_id: Some(job_1),
+                failure_class: Some("timeout"),
+            },
+        )
+        .await;
+        insert_queue_row(
+            &db,
+            QueueRowSpec {
+                title: "So What",
+                status: "failed",
+                service_name: "qobuz",
+                effective_service: Some("tidal"),
+                job_id: Some(job_1),
+                failure_class: Some("network_exhausted"),
+            },
+        )
+        .await;
+
+        let combined = titles(
+            &db,
+            QueuePage {
+                search: Some("blue".into()),
+                job_id: Some(job_1),
+                service: Some("tidal".into()),
+                failure_classes: Some(vec!["network_exhausted".into()]),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await;
+        assert_eq!(combined, vec!["Blue in Green"]);
+
+        // Omitting all filters returns all rows in default order.
+        let unfiltered = titles(&db, QueuePage::default()).await;
+        assert_eq!(unfiltered.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn benchmark_30k_queue_server_filters_vs_250_row_backfill() {
+        let db = setup_db().await;
+        let target_job = insert_job(&db, "Target Job").await;
+        let other_job = insert_job(&db, "Other Job").await;
+
+        let mut tx = db.begin().await.unwrap();
+        sqlx::query("INSERT INTO tracks (id, title) VALUES (1, 'Benchmark Track')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for i in 1..=30_000_i64 {
+            let status = if i % 20 == 0 { "failed" } else { "complete" };
+            let service = if i % 100 == 0 { "tidal" } else { "qobuz" };
+            let job_id = if i % 150 == 0 { target_job } else { other_job };
+            let failure_class: Option<&str> = if status == "failed" {
+                match i % 3 {
+                    0 => Some("timeout"),
+                    1 => None,
+                    _ => Some("auth_invalid"),
+                }
+            } else {
+                None
+            };
+            sqlx::query(
+                "INSERT INTO download_queue \
+                 (track_id, status, priority, position, service_name, job_id, failure_class) \
+                 VALUES (1, ?, 50, ?, ?, ?, ?)",
+            )
+            .bind(status)
+            .bind(i)
+            .bind(service)
+            .bind(job_id)
+            .bind(failure_class)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        // Before: sequential 250-row cursor backfill across all 30,000 rows.
+        let backfill_start = std::time::Instant::now();
+        let mut backfill_calls = 0usize;
+        let mut backfill_rows = 0usize;
+        for status in ["complete", "failed"] {
+            let mut before_id: Option<i64> = None;
+            loop {
+                backfill_calls += 1;
+                let page = perform_get_queue_page(
+                    &db,
+                    QueuePage {
+                        status_filter: Some(status.into()),
+                        limit: Some(250),
+                        before_id,
+                        newest_first: true,
+                        ..QueuePage::default()
+                    },
+                )
+                .await
+                .unwrap();
+                backfill_rows += page.len();
+                if page.len() < 250 {
+                    break;
+                }
+                before_id = page.last().map(|r| r.id);
+            }
+        }
+        let backfill_ms = backfill_start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(backfill_rows, 30_000);
+        assert!(backfill_calls >= 120);
+
+        // After: single bounded server-side filtered query (SEARCH_LIMIT = 2000).
+        let job_start = std::time::Instant::now();
+        let job_rows = perform_get_queue_page(
+            &db,
+            QueuePage {
+                job_id: Some(target_job),
+                limit: Some(2000),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await
+        .unwrap();
+        let job_ms = job_start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(job_rows.len(), 200);
+
+        let service_start = std::time::Instant::now();
+        let service_rows = perform_get_queue_page(
+            &db,
+            QueuePage {
+                service: Some("tidal".into()),
+                limit: Some(2000),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await
+        .unwrap();
+        let service_ms = service_start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(service_rows.len(), 300);
+
+        let failure_start = std::time::Instant::now();
+        let failure_rows = perform_get_queue_page(
+            &db,
+            QueuePage {
+                failure_classes: Some(vec!["timeout".into(), "unknown".into()]),
+                limit: Some(2000),
+                newest_first: true,
+                ..QueuePage::default()
+            },
+        )
+        .await
+        .unwrap();
+        let failure_ms = failure_start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(failure_rows.len(), 1000);
+
+        eprintln!(
+            "[30k benchmark] before: {backfill_calls} IPC calls ({backfill_rows} rows) in {backfill_ms:.1} ms | \
+             after: 1 IPC call — job={job_ms:.1} ms ({} rows), service={service_ms:.1} ms ({} rows), failure={failure_ms:.1} ms ({} rows)",
+            job_rows.len(),
+            service_rows.len(),
+            failure_rows.len()
+        );
     }
 }
