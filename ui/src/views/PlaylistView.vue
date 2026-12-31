@@ -1004,11 +1004,13 @@
                   @contextmenu.prevent="trackMenuAt = { x: $event.clientX, y: $event.clientY, track }"
                 >
                   <!-- Index / Play -->
-                  <div class="pl-col-index pl-row-index w-10 font-mono text-xs text-ink-3 tabular-nums group-hover:hidden">{{ virtualStartIndex + index + 1 }}</div>
-                  <div class="pl-col-index pl-row-play w-10 hidden group-hover:block">
-                    <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playFromTrack(track)">
-                      <AppIcon :name="ICONS.media.play" size="sm" />
-                    </button>
+                  <div class="pl-col-index index-play-slot w-10">
+                    <div class="pl-row-index index-play-slot__num w-10 font-mono text-xs text-ink-3 tabular-nums">{{ virtualStartIndex + index + 1 }}</div>
+                    <div class="pl-row-play index-play-slot__play w-10 flex items-center">
+                      <button type="button" :disabled="isPlaylistPlaybackBusy" class="btn btn--ghost btn--compact target-min p-1 text-accent-ink" aria-label="Play track" @click.stop="playFromTrack(track)">
+                        <AppIcon :name="ICONS.media.play" size="sm" />
+                      </button>
+                    </div>
                   </div>
 
                   <!-- Album Art -->
@@ -4506,6 +4508,7 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
   .pl-row-play {
     display: flex;
     align-items: center;
+    opacity: 1;
   }
 }
 
@@ -4517,6 +4520,7 @@ async function onTrackDrop(event: DragEvent, newIndex: number) {
   .pl-row-play {
     display: flex;
     align-items: center;
+    opacity: 1;
   }
 }
 </style>
