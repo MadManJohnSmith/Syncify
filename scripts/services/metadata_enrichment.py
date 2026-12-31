@@ -3,11 +3,117 @@ Metadata enrichment services for gathering additional metadata from external sou
 """
 import aiohttp
 import asyncio
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 import re
 import unicodedata
 from typing import Any
 from dataclasses import dataclass
 import logging
+
+
+# MusicBrainz public API rate limit: at most 1 request per 1.1 seconds.
+MUSICBRAINZ_MIN_REQUEST_INTERVAL = 1.1
+MUSICBRAINZ_MAX_RETRIES = 3
+MUSICBRAINZ_BASE_BACKOFF = 1.0
+
+# Last.fm API rate limit: at most 5 requests per second.
+LASTFM_MIN_REQUEST_INTERVAL = 0.2
+
+# Categorization keywords for Last.fm tags (hoisted to module level to avoid per-call rebuilds).
+LASTFM_MOOD_KEYWORDS: tuple[str, ...] = (
+    # Basic emotions
+    'happy', 'sad', 'melancholic', 'cheerful', 'joyful', 'depressing', 'somber',
+    'emotional', 'sentimental', 'nostalgic', 'bittersweet', 'hopeful', 'optimistic',
+    'pessimistic', 'anxious', 'lonely', 'melancholy', 'euphoric', 'blissful',
+    # Energy levels
+    'energetic', 'upbeat', 'lively', 'dynamic', 'powerful', 'explosive', 'intense',
+    'aggressive', 'angry', 'furious', 'rage', 'violent', 'brutal', 'fierce',
+    'calm', 'peaceful', 'serene', 'tranquil', 'soothing', 'gentle', 'soft',
+    'relaxing', 'mellow', 'laid-back', 'easygoing', 'smooth', 'chill',
+    # Atmosphere
+    'dark', 'gloomy', 'mysterious', 'haunting', 'eerie', 'ominous', 'sinister',
+    'bright', 'uplifting', 'inspiring', 'motivating', 'empowering', 'triumphant',
+    'dreamy', 'ethereal', 'atmospheric', 'ambient', 'hypnotic', 'trippy',
+    'romantic', 'sensual', 'sexy', 'passionate', 'tender', 'loving', 'intimate',
+    'epic', 'dramatic', 'cinematic', 'majestic', 'grandiose', 'theatrical',
+    'fun', 'playful', 'silly', 'quirky', 'humorous', 'lighthearted', 'carefree',
+    'introspective', 'contemplative', 'meditative', 'reflective', 'thoughtful',
+    'rebellious', 'defiant', 'provocative', 'edgy', 'raw', 'gritty',
+)
+
+LASTFM_OCCASION_KEYWORDS: tuple[str, ...] = (
+    # Activities
+    'party', 'partying', 'clubbing', 'rave', 'festival', 'celebration', 'dancing',
+    'workout', 'exercise', 'running', 'jogging', 'gym', 'cardio', 'training',
+    'driving', 'road trip', 'cruising', 'commute', 'travel', 'journey',
+    'study', 'studying', 'focus', 'concentration', 'work', 'working', 'productive',
+    'sleep', 'sleeping', 'bedtime', 'insomnia', 'lullaby', 'rest',
+    'chill', 'chilling', 'hanging out', 'relax', 'relaxing', 'lounge', 'unwind',
+    'cooking', 'dinner', 'breakfast', 'brunch', 'dining',
+    'shower', 'bath', 'getting ready', 'makeup',
+    'gaming', 'video games', 'reading', 'writing',
+    # Times of day
+    'morning', 'wake up', 'sunrise', 'dawn', 'breakfast time',
+    'afternoon', 'midday', 'lunch', 'daytime',
+    'evening', 'sunset', 'dusk', 'dinner time',
+    'night', 'nighttime', 'late night', 'midnight', 'nocturnal',
+    # Seasons & weather
+    'summer', 'beach', 'sunshine', 'tropical', 'hot',
+    'winter', 'cold', 'snow', 'christmas', 'holiday',
+    'spring', 'autumn', 'fall', 'rainy', 'rain',
+    # Social contexts
+    'romantic', 'date night', 'wedding', 'love', 'romance',
+    'sad', 'breakup', 'heartbreak', 'crying', 'grief',
+    'meditation', 'yoga', 'spa', 'massage', 'zen',
+    'background', 'ambient', 'background music', 'instrumental',
+    # Special occasions
+    'halloween', 'spooky', 'scary', 'horror',
+    'birthday', 'anniversary', 'graduation', 'farewell',
+)
+
+
+class _AsyncRatePacer:
+    """Async monotonic rate pacer enforcing a minimum interval between requests."""
+
+    def __init__(self, min_interval: float):
+        self.min_interval = max(0.0, float(min_interval))
+        self._lock: asyncio.Lock | None = None
+        self._next_allowed: float = 0.0
+
+    async def wait(self) -> None:
+        if self.min_interval <= 0.0:
+            return
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            loop = asyncio.get_running_loop()
+            now = loop.time()
+            if now < self._next_allowed:
+                await asyncio.sleep(self._next_allowed - now)
+                now = loop.time()
+            self._next_allowed = now + self.min_interval
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    """Parse an HTTP Retry-After header (seconds or RFC 7231 date) into seconds."""
+    if header_value is None:
+        return None
+    raw = str(header_value).strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        retry_dt = parsedate_to_datetime(raw)
+        if retry_dt.tzinfo is None:
+            retry_dt = retry_dt.replace(tzinfo=UTC)
+        delta = (retry_dt - datetime.now(UTC)).total_seconds()
+        return max(0.0, delta)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 @dataclass
@@ -48,12 +154,24 @@ class MusicBrainzEnricher:
     
     BASE_URL = "https://musicbrainz.org/ws/2"
     
-    def __init__(self, app_name: str = "Syncify", app_version: str = "1.0", contact: str = ""):
+    def __init__(
+        self,
+        app_name: str = "Syncify",
+        app_version: str = "1.0",
+        contact: str = "",
+        *,
+        min_request_interval: float = MUSICBRAINZ_MIN_REQUEST_INTERVAL,
+        max_retries: int = MUSICBRAINZ_MAX_RETRIES,
+        base_backoff: float = MUSICBRAINZ_BASE_BACKOFF,
+    ):
         self.logger = logging.getLogger(__name__)
         self.headers = {
             "User-Agent": f"{app_name}/{app_version} ( {contact} )"
         }
         self.session: aiohttp.ClientSession | None = None
+        self.max_retries = max(0, int(max_retries))
+        self.base_backoff = max(0.0, float(base_backoff))
+        self._rate_pacer = _AsyncRatePacer(min_request_interval)
     
     async def __aenter__(self):
         self.session = aiohttp.ClientSession(headers=self.headers)
@@ -64,7 +182,7 @@ class MusicBrainzEnricher:
             await self.session.close()
     
     async def query_by_isrc(self, isrc: str) -> dict[str, Any] | None:
-        """Query MusicBrainz by ISRC code."""
+        """Query MusicBrainz by ISRC code with rate pacing and bounded HTTP 503 retry."""
         if not self.session:
             self.session = aiohttp.ClientSession(headers=self.headers)
         
@@ -74,15 +192,18 @@ class MusicBrainzEnricher:
                 "fmt": "json"
             }
             
-            async with self.session.get(
-                f"{self.BASE_URL}/recording",
-                params=params,
-                timeout=aiohttp.ClientTimeout(total=10)
-            ) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    recordings = data.get('recordings', [])
-                    if recordings:
+            for attempt in range(self.max_retries + 1):
+                await self._rate_pacer.wait()
+                async with self.session.get(
+                    f"{self.BASE_URL}/recording",
+                    params=params,
+                    timeout=aiohttp.ClientTimeout(total=10)
+                ) as response:
+                    if response.status == 200:
+                        data = await response.json()
+                        recordings = data.get('recordings', [])
+                        if not recordings:
+                            return None
                         recording = recordings[0]  # Take first match
                         
                         # Get additional release information
@@ -115,14 +236,34 @@ class MusicBrainzEnricher:
                             result['releases'].append(release_info)
                         
                         return result
-                
-                elif response.status == 503:
-                    self.logger.warning("MusicBrainz rate limit hit, waiting...")
-                    await asyncio.sleep(1)
-                    return None
-                else:
-                    self.logger.warning(f"MusicBrainz query failed: HTTP {response.status}")
-                    return None
+                    
+                    elif response.status == 503:
+                        if attempt >= self.max_retries:
+                            self.logger.warning(
+                                "MusicBrainz rate limit persisted after %d retries for ISRC %s",
+                                self.max_retries,
+                                isrc,
+                            )
+                            return None
+                        headers = getattr(response, "headers", None) or {}
+                        retry_after_raw = headers.get("Retry-After")
+                        if retry_after_raw is None:
+                            retry_after_raw = headers.get("retry-after")
+                        retry_after = _parse_retry_after(retry_after_raw)
+                        backoff = self.base_backoff * (2 ** attempt)
+                        delay = retry_after if retry_after is not None else backoff
+                        self.logger.warning(
+                            "MusicBrainz rate limit hit (HTTP 503), retrying in %.2fs (attempt %d/%d)...",
+                            delay,
+                            attempt + 1,
+                            self.max_retries,
+                        )
+                        await asyncio.sleep(delay)
+                        continue
+                    else:
+                        self.logger.warning(f"MusicBrainz query failed: HTTP {response.status}")
+                        return None
+            return None
                     
         except TimeoutError:
             self.logger.warning("MusicBrainz query timeout")
@@ -142,6 +283,7 @@ class MusicBrainzEnricher:
                 "fmt": "json"
             }
             
+            await self._rate_pacer.wait()
             async with self.session.get(
                 f"{self.BASE_URL}/recording/{recording_id}",
                 params=params,
@@ -165,10 +307,16 @@ class LastFmEnricher:
     
     BASE_URL = "https://ws.audioscrobbler.com/2.0/"
     
-    def __init__(self, api_key: str):
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        min_request_interval: float = LASTFM_MIN_REQUEST_INTERVAL,
+    ):
         self.api_key = api_key
         self.logger = logging.getLogger(__name__)
         self.session: aiohttp.ClientSession | None = None
+        self._rate_pacer = _AsyncRatePacer(min_request_interval)
     
     async def __aenter__(self):
         self.session = aiohttp.ClientSession()
@@ -194,6 +342,7 @@ class LastFmEnricher:
             
             self.logger.debug(f"Querying Last.fm for: {artist} - {track}")
             
+            await self._rate_pacer.wait()
             async with self.session.get(
                 self.BASE_URL,
                 params=params,
@@ -203,58 +352,6 @@ class LastFmEnricher:
                     data = await response.json()
                     self.logger.debug(f"Last.fm response: {data}")
                     tags = data.get('toptags', {}).get('tag', [])
-                    
-                    # Categorize tags - Expanded mood and occasion keywords
-                    mood_keywords = [
-                        # Basic emotions
-                        'happy', 'sad', 'melancholic', 'cheerful', 'joyful', 'depressing', 'somber',
-                        'emotional', 'sentimental', 'nostalgic', 'bittersweet', 'hopeful', 'optimistic',
-                        'pessimistic', 'anxious', 'lonely', 'melancholy', 'euphoric', 'blissful',
-                        # Energy levels
-                        'energetic', 'upbeat', 'lively', 'dynamic', 'powerful', 'explosive', 'intense',
-                        'aggressive', 'angry', 'furious', 'rage', 'violent', 'brutal', 'fierce',
-                        'calm', 'peaceful', 'serene', 'tranquil', 'soothing', 'gentle', 'soft',
-                        'relaxing', 'mellow', 'laid-back', 'easygoing', 'smooth', 'chill',
-                        # Atmosphere
-                        'dark', 'gloomy', 'mysterious', 'haunting', 'eerie', 'ominous', 'sinister',
-                        'bright', 'uplifting', 'inspiring', 'motivating', 'empowering', 'triumphant',
-                        'dreamy', 'ethereal', 'atmospheric', 'ambient', 'hypnotic', 'trippy',
-                        'romantic', 'sensual', 'sexy', 'passionate', 'tender', 'loving', 'intimate',
-                        'epic', 'dramatic', 'cinematic', 'majestic', 'grandiose', 'theatrical',
-                        'fun', 'playful', 'silly', 'quirky', 'humorous', 'lighthearted', 'carefree',
-                        'introspective', 'contemplative', 'meditative', 'reflective', 'thoughtful',
-                        'rebellious', 'defiant', 'provocative', 'edgy', 'raw', 'gritty'
-                    ]
-                    
-                    occasion_keywords = [
-                        # Activities
-                        'party', 'partying', 'clubbing', 'rave', 'festival', 'celebration', 'dancing',
-                        'workout', 'exercise', 'running', 'jogging', 'gym', 'cardio', 'training',
-                        'driving', 'road trip', 'cruising', 'commute', 'travel', 'journey',
-                        'study', 'studying', 'focus', 'concentration', 'work', 'working', 'productive',
-                        'sleep', 'sleeping', 'bedtime', 'insomnia', 'lullaby', 'rest',
-                        'chill', 'chilling', 'hanging out', 'relax', 'relaxing', 'lounge', 'unwind',
-                        'cooking', 'dinner', 'breakfast', 'brunch', 'dining',
-                        'shower', 'bath', 'getting ready', 'makeup',
-                        'gaming', 'video games', 'reading', 'writing',
-                        # Times of day
-                        'morning', 'wake up', 'sunrise', 'dawn', 'breakfast time',
-                        'afternoon', 'midday', 'lunch', 'daytime',
-                        'evening', 'sunset', 'dusk', 'dinner time',
-                        'night', 'nighttime', 'late night', 'midnight', 'nocturnal',
-                        # Seasons & weather
-                        'summer', 'beach', 'sunshine', 'tropical', 'hot',
-                        'winter', 'cold', 'snow', 'christmas', 'holiday',
-                        'spring', 'autumn', 'fall', 'rainy', 'rain',
-                        # Social contexts
-                        'romantic', 'date night', 'wedding', 'love', 'romance',
-                        'sad', 'breakup', 'heartbreak', 'crying', 'grief',
-                        'meditation', 'yoga', 'spa', 'massage', 'zen',
-                        'background', 'ambient', 'background music', 'instrumental',
-                        # Special occasions
-                        'halloween', 'spooky', 'scary', 'horror',
-                        'birthday', 'anniversary', 'graduation', 'farewell'
-                    ]
                     
                     mood_tags = []
                     occasion_tags = []
@@ -266,9 +363,9 @@ class LastFmEnricher:
                             tag_name = tag_obj.get('name', '').lower()
                             all_tags.append(tag_name)
                             
-                            if any(keyword in tag_name for keyword in mood_keywords):
+                            if any(keyword in tag_name for keyword in LASTFM_MOOD_KEYWORDS):
                                 mood_tags.append(tag_name)
-                            elif any(keyword in tag_name for keyword in occasion_keywords):
+                            elif any(keyword in tag_name for keyword in LASTFM_OCCASION_KEYWORDS):
                                 occasion_tags.append(tag_name)
                             else:
                                 style_tags.append(tag_name)
@@ -539,42 +636,54 @@ async def enrich_metadata(
     """
     enriched = EnrichedMetadata()
 
-    # Query MusicBrainz by ISRC
-    if isrc:
-        try:
-            if mb_enricher is not None:
-                mb_data = await mb_enricher.query_by_isrc(isrc)
-            else:
-                async with MusicBrainzEnricher() as mb:
-                    mb_data = await mb.query_by_isrc(isrc)
-            if mb_data:
-                enriched.musicbrainz_recording_id = mb_data.get('recording_id')
+    async def _fetch_musicbrainz() -> dict[str, Any] | None:
+        if not isrc:
+            return None
+        if mb_enricher is not None:
+            return await mb_enricher.query_by_isrc(isrc)
+        async with MusicBrainzEnricher() as mb:
+            return await mb.query_by_isrc(isrc)
 
-                # Language and country come from the release that matches the
-                # album the user actually has (not an arbitrary edition).
-                release = select_release_for_album(mb_data.get('releases', []), album)
-                if release:
-                    enriched.country = release.get('country')
-                    enriched.language = release.get('language')
-                    enriched.musicbrainz_release_id = release.get('id')
-        except Exception as e:
-            logging.error(f"MusicBrainz enrichment failed: {e}")
+    async def _fetch_lastfm() -> dict[str, Any] | None:
+        if lastfm_enricher is None and not lastfm_api_key:
+            return None
+        if lastfm_enricher is not None:
+            return await lastfm_enricher.get_track_tags(artist, title)
+        assert lastfm_api_key is not None
+        async with LastFmEnricher(lastfm_api_key) as lastfm:
+            return await lastfm.get_track_tags(artist, title)
 
-    # Query Last.fm for tags
-    if lastfm_enricher is not None or lastfm_api_key:
-        try:
-            if lastfm_enricher is not None:
-                tags_data = await lastfm_enricher.get_track_tags(artist, title)
-            else:
-                assert lastfm_api_key is not None
-                async with LastFmEnricher(lastfm_api_key) as lastfm:
-                    tags_data = await lastfm.get_track_tags(artist, title)
-            if tags_data:
-                enriched.mood_tags = tags_data.get('mood', [])
-                enriched.occasion_tags = tags_data.get('occasion', [])
-                enriched.style_tags = tags_data.get('style', [])
-                enriched.lastfm_tags = tags_data.get('all', [])
-        except Exception as e:
-            logging.error(f"Last.fm enrichment failed: {e}")
+    mb_result, lastfm_result = await asyncio.gather(
+        _fetch_musicbrainz(),
+        _fetch_lastfm(),
+        return_exceptions=True,
+    )
+
+    if isinstance(mb_result, BaseException):
+        if isinstance(mb_result, Exception):
+            logging.error(f"MusicBrainz enrichment failed: {mb_result}")
+        else:
+            raise mb_result
+    elif mb_result:
+        enriched.musicbrainz_recording_id = mb_result.get('recording_id')
+
+        # Language and country come from the release that matches the
+        # album the user actually has (not an arbitrary edition).
+        release = select_release_for_album(mb_result.get('releases', []), album)
+        if release:
+            enriched.country = release.get('country')
+            enriched.language = release.get('language')
+            enriched.musicbrainz_release_id = release.get('id')
+
+    if isinstance(lastfm_result, BaseException):
+        if isinstance(lastfm_result, Exception):
+            logging.error(f"Last.fm enrichment failed: {lastfm_result}")
+        else:
+            raise lastfm_result
+    elif lastfm_result:
+        enriched.mood_tags = lastfm_result.get('mood', [])
+        enriched.occasion_tags = lastfm_result.get('occasion', [])
+        enriched.style_tags = lastfm_result.get('style', [])
+        enriched.lastfm_tags = lastfm_result.get('all', [])
 
     return enriched

@@ -1252,7 +1252,7 @@ where
 
         match cmd.spawn() {
             Ok(mut child) => {
-                let mut child_stdin = child.stdin.take();
+                let child_stdin = child.stdin.take();
                 let child_stdout = child.stdout.take();
                 let child_stderr = child.stderr.take();
 
@@ -1264,60 +1264,75 @@ where
                     })
                 });
 
-                if let (Some(mut stdin), Some(stdout)) = (child_stdin.take(), child_stdout) {
-                    let mut stdout_lines = BufReader::new(stdout).lines();
-                    let mut worker_aborted = false;
+                if let (Some(mut stdin), Some(stdout)) = (child_stdin, child_stdout) {
+                    let expected_count = non_blank_tracks.len();
+                    let writer_tracks: Vec<ResolvedBatchTrack> =
+                        non_blank_tracks.into_iter().cloned().collect();
 
-                    for track in non_blank_tracks {
-                        let payload = serde_json::json!({
-                            "index": track.index,
-                            "title": track.title,
-                            "artist": track.artist,
-                            "isrc": track.isrc.as_deref().filter(|s| !s.trim().is_empty()),
-                            "album": track.album.as_deref().filter(|s| !s.trim().is_empty()),
-                        });
-                        let mut line = match serde_json::to_string(&payload) {
-                            Ok(s) => s,
-                            Err(e) => {
-                                tracing::warn!(
-                                    "Failed to serialize batch enrichment payload for index {}: {}",
-                                    track.index,
-                                    e
-                                );
-                                continue;
-                            }
-                        };
-                        line.push('\n');
+                    // Stream all track records concurrently so the Python worker can
+                    // enrich across its bounded async concurrency limit while streaming
+                    // completed NDJSON responses back to stdout.
+                    let stdin_writer = tokio::spawn(async move {
+                        for track in writer_tracks {
+                            let payload = serde_json::json!({
+                                "index": track.index,
+                                "title": track.title,
+                                "artist": track.artist,
+                                "isrc": track.isrc.as_deref().filter(|s| !s.trim().is_empty()),
+                                "album": track.album.as_deref().filter(|s| !s.trim().is_empty()),
+                            });
+                            let mut line = match serde_json::to_string(&payload) {
+                                Ok(s) => s,
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "Failed to serialize batch enrichment payload for index {}: {}",
+                                        track.index,
+                                        e
+                                    );
+                                    continue;
+                                }
+                            };
+                            line.push('\n');
 
-                        let write_res = tokio::time::timeout(
-                            crate::bridges::client::STDIN_WRITE_TIMEOUT,
-                            async {
-                                stdin.write_all(line.as_bytes()).await?;
-                                stdin.flush().await
-                            },
-                        )
-                        .await;
+                            let write_res = tokio::time::timeout(
+                                crate::bridges::client::STDIN_WRITE_TIMEOUT,
+                                async {
+                                    stdin.write_all(line.as_bytes()).await?;
+                                    stdin.flush().await
+                                },
+                            )
+                            .await;
 
-                        match write_res {
-                            Ok(Ok(())) => {}
-                            Ok(Err(e)) => {
-                                tracing::warn!(
-                                    "metadata_bridge enrich-batch stdin write failed at index {}: {}",
-                                    track.index,
-                                    e
-                                );
-                                worker_aborted = true;
-                                break;
-                            }
-                            Err(_) => {
-                                tracing::warn!(
-                                    "metadata_bridge enrich-batch stdin write timed out at index {}",
-                                    track.index
-                                );
-                                worker_aborted = true;
-                                break;
+                            match write_res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    tracing::warn!(
+                                        "metadata_bridge enrich-batch stdin write failed at index {}: {}",
+                                        track.index,
+                                        e
+                                    );
+                                    break;
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "metadata_bridge enrich-batch stdin write timed out at index {}",
+                                        track.index
+                                    );
+                                    break;
+                                }
                             }
                         }
+                        // Dropping stdin signals EOF to the Python worker.
+                        drop(stdin);
+                    });
+
+                    let mut stdout_lines = BufReader::new(stdout).lines();
+                    let mut worker_aborted = false;
+                    let mut completed_tracks = 0u64;
+                    let mut seen_indices = std::collections::HashSet::with_capacity(expected_count);
+
+                    for _ in 0..expected_count {
+                        let mut progress_msg: Option<String> = None;
 
                         match tokio::time::timeout(per_track_timeout, stdout_lines.next_line())
                             .await
@@ -1328,34 +1343,44 @@ where
                                 ) {
                                     Ok(resp) => {
                                         if let Some(resp_idx) = resp.index {
-                                            if resp_idx != track.index {
+                                            if resp_idx < results.len()
+                                                && seen_indices.insert(resp_idx)
+                                            {
+                                                let track = &resolved_tracks[resp_idx];
+                                                progress_msg = Some(format!(
+                                                    "Enriching: {} - {}",
+                                                    track.artist, track.title
+                                                ));
+                                                if resp.success {
+                                                    enriched += 1;
+                                                    results[resp_idx] = serde_json::json!({
+                                                        "title": track.title,
+                                                        "artist": track.artist,
+                                                        "enriched": true,
+                                                        "data": resp.data
+                                                    });
+                                                } else if let Some(err_msg) = resp.error {
+                                                    tracing::debug!(
+                                                        "metadata_bridge enrich-batch failed for track {}: {}",
+                                                        resp_idx,
+                                                        err_msg
+                                                    );
+                                                }
+                                            } else {
                                                 tracing::warn!(
-                                                    "metadata_bridge enrich-batch index mismatch: expected {}, got {}",
-                                                    track.index,
+                                                    "metadata_bridge enrich-batch invalid or duplicate index: {}",
                                                     resp_idx
                                                 );
                                             }
-                                        }
-                                        if resp.success {
-                                            enriched += 1;
-                                            results[track.index] = serde_json::json!({
-                                                "title": track.title,
-                                                "artist": track.artist,
-                                                "enriched": true,
-                                                "data": resp.data
-                                            });
-                                        } else if let Some(err_msg) = resp.error {
-                                            tracing::debug!(
-                                                "metadata_bridge enrich-batch failed for track {}: {}",
-                                                track.index,
-                                                err_msg
+                                        } else {
+                                            tracing::warn!(
+                                                "metadata_bridge enrich-batch response missing index"
                                             );
                                         }
                                     }
                                     Err(e) => {
                                         tracing::warn!(
-                                            "Failed to parse metadata_bridge enrich-batch response at index {}: {}",
-                                            track.index,
+                                            "Failed to parse metadata_bridge enrich-batch response: {}",
                                             e
                                         );
                                     }
@@ -1363,16 +1388,16 @@ where
                             }
                             Ok(Ok(None)) => {
                                 tracing::warn!(
-                                    "metadata_bridge enrich-batch exited unexpectedly before track {}",
-                                    track.index
+                                    "metadata_bridge enrich-batch exited unexpectedly after {} of {} tracks",
+                                    completed_tracks,
+                                    expected_count
                                 );
                                 worker_aborted = true;
                                 break;
                             }
                             Ok(Err(e)) => {
                                 tracing::warn!(
-                                    "metadata_bridge enrich-batch stdout read error at track {}: {}",
-                                    track.index,
+                                    "metadata_bridge enrich-batch stdout read error: {}",
                                     e
                                 );
                                 worker_aborted = true;
@@ -1380,36 +1405,41 @@ where
                             }
                             Err(_) => {
                                 tracing::warn!(
-                                    "metadata_bridge enrich-batch timed out after {:?} on track {}",
+                                    "metadata_bridge enrich-batch timed out after {:?} waiting for track {}",
                                     per_track_timeout,
-                                    track.index
+                                    completed_tracks
                                 );
                                 worker_aborted = true;
                                 break;
                             }
                         }
 
+                        completed_tracks += 1;
+                        let msg = progress_msg
+                            .unwrap_or_else(|| format!("Enriching {}/{}", completed_tracks, total));
                         on_progress(ProgressEvent::new("enrich", &batch_id).progress(
-                            track.index as u64,
+                            completed_tracks,
                             total,
-                            &format!("Enriching: {} - {}", track.artist, track.title),
+                            &msg,
                         ));
                     }
 
-                    drop(stdin);
-
                     if worker_aborted {
+                        stdin_writer.abort();
                         let _ = child.kill().await;
                         let _ = child.wait().await;
-                    } else if tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, child.wait())
-                        .await
-                        .is_err()
-                    {
-                        tracing::warn!(
-                            "metadata_bridge enrich-batch did not exit cleanly after EOF; terminating"
-                        );
-                        let _ = child.kill().await;
-                        let _ = child.wait().await;
+                    } else {
+                        let _ = stdin_writer.await;
+                        if tokio::time::timeout(METADATA_BATCH_SHUTDOWN_TIMEOUT, child.wait())
+                            .await
+                            .is_err()
+                        {
+                            tracing::warn!(
+                                "metadata_bridge enrich-batch did not exit cleanly after EOF; terminating"
+                            );
+                            let _ = child.kill().await;
+                            let _ = child.wait().await;
+                        }
                     }
                 } else {
                     tracing::error!(
@@ -2865,6 +2895,95 @@ for raw in sys.stdin:
         assert_eq!(hang_results[0]["enriched"], true);
         assert_eq!(hang_results[1]["enriched"], false);
         assert_eq!(hang_results[2]["enriched"], false);
+
+        std::fs::remove_dir_all(&test_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn batch_enrich_metadata_places_out_of_order_responses_by_index_and_tracks_progress() {
+        let test_dir = unique_test_dir("batch_enrich_out_of_order");
+        let mock_script = test_dir.join("out_of_order_worker.py");
+        std::fs::write(
+            &mock_script,
+            r#"import json, sys
+assert sys.argv[1] == "enrich-batch"
+items = [json.loads(line) for line in sys.stdin if line.strip()]
+# Emit responses in reverse order to prove stdin is decoupled from stdout
+# and responses are matched by resp.index rather than positional order.
+for item in reversed(items):
+    if item["title"] == "FailMe":
+        out = {"index": item["index"], "success": False, "error": "provider failure"}
+    else:
+        out = {
+            "index": item["index"],
+            "success": True,
+            "data": {"country": "GB", "echo_title": item["title"], "echo_index": item["index"]},
+        }
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let input_tracks = vec![
+            serde_json::json!({"title": "Alpha", "artist": "Artist A", "isrc": "USRC00000001"}),
+            serde_json::json!({"title": "  ", "artist": ""}), // blank slot at index 1
+            serde_json::json!({"title": "FailMe", "artist": "Artist B"}),
+            serde_json::json!({"title": "Omega", "artist": "Artist C", "isrc": "USRC00000003"}),
+        ];
+
+        let mut events = Vec::new();
+        let python_cmd = crate::commands::get_python_executable();
+        let envelope = batch_enrich_metadata_inner(
+            None,
+            &input_tracks,
+            &python_cmd,
+            &test_dir,
+            &test_dir,
+            &mock_script,
+            std::time::Duration::from_secs(10),
+            |ev| events.push(ev),
+        )
+        .await
+        .unwrap();
+
+        assert!(envelope.success);
+        let data = envelope.data.unwrap();
+        assert_eq!(data["total"], 4);
+        assert_eq!(data["enriched"], 2);
+        assert_eq!(data["failed"], 2);
+        assert_eq!(data["skipped"], 0);
+
+        let results = data["results"].as_array().unwrap();
+        assert_eq!(results.len(), 4);
+        // Index 0 received its own response even though it arrived last
+        assert_eq!(results[0]["title"], "Alpha");
+        assert_eq!(results[0]["artist"], "Artist A");
+        assert_eq!(results[0]["enriched"], true);
+        assert_eq!(results[0]["data"]["echo_title"], "Alpha");
+        assert_eq!(results[0]["data"]["echo_index"], 0);
+        // Index 1 remained blank / unenriched
+        assert_eq!(results[1]["enriched"], false);
+        // Index 2 failed
+        assert_eq!(results[2]["title"], "FailMe");
+        assert_eq!(results[2]["enriched"], false);
+        // Index 3 received its own response even though it arrived first
+        assert_eq!(results[3]["title"], "Omega");
+        assert_eq!(results[3]["artist"], "Artist C");
+        assert_eq!(results[3]["enriched"], true);
+        assert_eq!(results[3]["data"]["echo_title"], "Omega");
+        assert_eq!(results[3]["data"]["echo_index"], 3);
+
+        // Progress events must be started -> 1, 2, 3 (monotonic) -> completed
+        assert!(events.iter().all(|e| e.operation == "enrich"));
+        assert_eq!(events.first().unwrap().status, "started");
+        assert_eq!(events.last().unwrap().status, "completed");
+        let progress_currents: Vec<u64> = events
+            .iter()
+            .filter(|e| e.status == "progress")
+            .map(|e| e.current)
+            .collect();
+        assert_eq!(progress_currents, vec![1, 2, 3]);
 
         std::fs::remove_dir_all(&test_dir).unwrap();
     }

@@ -17,6 +17,7 @@ import io
 import json
 import os
 import sys
+import time
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,7 +48,11 @@ from metadata_bridge import (
     main as metadata_bridge_main,
 )
 from services.metadata_enrichment import (
+    LASTFM_MOOD_KEYWORDS,
+    LASTFM_OCCASION_KEYWORDS,
     EnrichedMetadata,
+    LastFmEnricher,
+    MusicBrainzEnricher,
     enrich_metadata,
     select_release_for_album,
 )
@@ -391,6 +396,328 @@ class TestMetadataBridgeBatchMode(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
         self.assertEqual(lines, [{"index": 0, "success": True, "data": {"country": "ES"}}])
+
+    def test_enrich_metadata_runs_musicbrainz_and_lastfm_concurrently_with_error_isolation(self):
+        """enrich_metadata awaits MusicBrainz and Last.fm concurrently and isolates provider errors."""
+        active = 0
+        max_active = 0
+
+        class SlowMBEnricher:
+            async def query_by_isrc(self, isrc):
+                nonlocal active, max_active
+                active += 1
+                max_active = max(max_active, active)
+                try:
+                    await asyncio.sleep(0.08)
+                    return {
+                        "recording_id": f"rec-{isrc}",
+                        "releases": [{"id": "rel-1", "title": "Album", "country": "GB", "language": "eng"}],
+                    }
+                finally:
+                    active -= 1
+
+        class SlowLastFmEnricher:
+            async def get_track_tags(self, artist, title):
+                nonlocal active, max_active
+                active += 1
+                max_active = max(max_active, active)
+                try:
+                    await asyncio.sleep(0.08)
+                    return {
+                        "mood": ["happy"],
+                        "occasion": ["party"],
+                        "style": ["pop"],
+                        "all": ["happy", "party", "pop"],
+                    }
+                finally:
+                    active -= 1
+
+        async def _run_concurrent():
+            start = time.perf_counter()
+            result = await enrich_metadata(
+                isrc="GBAYE0000123",
+                artist="Artist",
+                title="Track",
+                album="Album",
+                mb_enricher=SlowMBEnricher(),
+                lastfm_enricher=SlowLastFmEnricher(),
+            )
+            return result, time.perf_counter() - start
+
+        result, elapsed = asyncio.run(_run_concurrent())
+        self.assertEqual(max_active, 2, "MusicBrainz and Last.fm should overlap in flight")
+        self.assertLess(elapsed, 0.14, f"Expected parallel execution (<0.14s), got {elapsed:.3f}s")
+        self.assertEqual(result.musicbrainz_recording_id, "rec-GBAYE0000123")
+        self.assertEqual(result.musicbrainz_release_id, "rel-1")
+        self.assertEqual(result.mood_tags, ["happy"])
+
+        # Per-provider error isolation: MusicBrainz failure must not discard Last.fm tags
+        class FailingMBEnricher:
+            async def query_by_isrc(self, isrc):
+                raise RuntimeError("MB exploded")
+
+        isolated = asyncio.run(
+            enrich_metadata(
+                isrc="GBAYE0000123",
+                artist="Artist",
+                title="Track",
+                mb_enricher=FailingMBEnricher(),
+                lastfm_enricher=SlowLastFmEnricher(),
+            )
+        )
+        self.assertIsNone(isolated.musicbrainz_recording_id)
+        self.assertEqual(isolated.mood_tags, ["happy"])
+        self.assertEqual(isolated.lastfm_tags, ["happy", "party", "pop"])
+
+    def test_enrich_batch_deduplicates_isrc_and_lastfm_with_per_track_album_selection(self):
+        """Duplicate normalized ISRCs and (artist, title) pairs coalesce to 1 upstream call each while keeping per-track album release selection."""
+        mb_calls: list[str] = []
+        lfm_calls: list[tuple[str, str]] = []
+
+        class CoalescingTestMB:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def query_by_isrc(self, isrc):
+                mb_calls.append(isrc)
+                await asyncio.sleep(0.03)
+                return {
+                    "recording_id": f"rec-{isrc}",
+                    "releases": [
+                        {"id": "rel-studio", "title": "Parachutes", "country": "GB", "language": "eng"},
+                        {"id": "rel-live", "title": "Live at Wembley", "country": "US", "language": "eng"},
+                    ],
+                }
+
+        class CoalescingTestLastFm:
+            def __init__(self, api_key, *args, **kwargs):
+                self.api_key = api_key
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def get_track_tags(self, artist, title):
+                lfm_calls.append((artist, title))
+                await asyncio.sleep(0.03)
+                return {
+                    "mood": ["dreamy"],
+                    "occasion": [],
+                    "style": ["britpop"],
+                    "all": ["dreamy", "britpop"],
+                }
+
+        tracks = [
+            {"index": 0, "title": "Yellow", "artist": "Coldplay", "isrc": "GB-AYE-00-00123", "album": "Parachutes"},
+            {"index": 1, "title": "  yellow ", "artist": "COLDPLAY", "isrc": "gbaye0000123", "album": "Live at Wembley"},
+            {"index": 2, "title": "Yellow", "artist": "Coldplay", "isrc": "GBAYE0000123", "album": "Parachutes"},
+        ]
+        stdin = io.StringIO("\n".join(json.dumps(t) for t in tracks) + "\n")
+        stdout = io.StringIO()
+
+        with (
+            patch("services.metadata_enrichment.MusicBrainzEnricher", CoalescingTestMB),
+            patch("services.metadata_enrichment.LastFmEnricher", CoalescingTestLastFm),
+        ):
+            asyncio.run(enrich_batch_stream(stdin, stdout, lastfm_api_key="test-key"))
+
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        by_index = {line["index"]: line for line in lines}
+        self.assertEqual(set(by_index.keys()), {0, 1, 2})
+        self.assertEqual(len(mb_calls), 1, f"Expected 1 MusicBrainz call, got {mb_calls}")
+        self.assertEqual(len(lfm_calls), 1, f"Expected 1 Last.fm call, got {lfm_calls}")
+
+        # Per-track album release selection must still apply independently
+        self.assertEqual(by_index[0]["data"]["musicbrainz_release_id"], "rel-studio")
+        self.assertEqual(by_index[0]["data"]["country"], "GB")
+        self.assertEqual(by_index[1]["data"]["musicbrainz_release_id"], "rel-live")
+        self.assertEqual(by_index[1]["data"]["country"], "US")
+        self.assertEqual(by_index[2]["data"]["musicbrainz_release_id"], "rel-studio")
+        self.assertEqual(by_index[1]["data"]["mood_tags"], ["dreamy"])
+
+    def test_musicbrainz_query_by_isrc_paces_and_retries_http_503(self):
+        """MusicBrainzEnricher paces requests, retries HTTP 503 with Retry-After/backoff, and returns None after max retries."""
+        class FakeResponse:
+            def __init__(self, status, payload=None, headers=None):
+                self.status = status
+                self._payload = payload or {}
+                self.headers = headers or {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self):
+                return self._payload
+
+        # 1. Recover after two 503 responses (one with Retry-After, one with exponential backoff)
+        responses = [
+            FakeResponse(503, headers={"Retry-After": "0.02"}),
+            FakeResponse(503, headers={}),
+            FakeResponse(
+                200,
+                payload={
+                    "recordings": [
+                        {
+                            "id": "rec-recovered",
+                            "title": "Recovered Track",
+                            "length": 210000,
+                            "releases": [
+                                {
+                                    "id": "rel-recovered",
+                                    "title": "Recovered Album",
+                                    "country": "JP",
+                                    "date": "2024-01-01",
+                                    "status": "Official",
+                                    "text-representation": {"language": "jpn", "script": "Jpan"},
+                                }
+                            ],
+                        }
+                    ]
+                },
+            ),
+        ]
+        request_times: list[float] = []
+        sleep_delays: list[float] = []
+
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                request_times.append(time.perf_counter())
+                return responses.pop(0)
+
+            async def close(self):
+                pass
+
+        real_sleep = asyncio.sleep
+
+        async def recording_sleep(delay):
+            sleep_delays.append(delay)
+            await real_sleep(0)
+
+        async def _run_retry_recovery():
+            mb = MusicBrainzEnricher(min_request_interval=0.0, max_retries=3, base_backoff=0.25)
+            mb.session = FakeSession()
+            with patch("services.metadata_enrichment.asyncio.sleep", side_effect=recording_sleep):
+                return await mb.query_by_isrc("JPXX00000001")
+
+        recovered = asyncio.run(_run_retry_recovery())
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered["recording_id"], "rec-recovered")
+        self.assertEqual(recovered["releases"][0]["id"], "rel-recovered")
+        self.assertEqual(recovered["releases"][0]["country"], "JP")
+        self.assertEqual(recovered["releases"][0]["language"], "jpn")
+        self.assertEqual(len(request_times), 3)
+        # First retry honored Retry-After=0.02; second retry used exponential backoff 0.25 * 2^1 = 0.5
+        self.assertAlmostEqual(sleep_delays[0], 0.02, places=3)
+        self.assertAlmostEqual(sleep_delays[1], 0.5, places=3)
+
+        # 2. Exhausting retries on persistent 503 returns None after max_retries + 1 attempts
+        persistent_503_calls = 0
+
+        class Always503Session:
+            def get(self, *args, **kwargs):
+                nonlocal persistent_503_calls
+                persistent_503_calls += 1
+                return FakeResponse(503)
+
+            async def close(self):
+                pass
+
+        async def _run_exhausted():
+            mb = MusicBrainzEnricher(min_request_interval=0.0, max_retries=2, base_backoff=0.01)
+            mb.session = Always503Session()
+            with patch("services.metadata_enrichment.asyncio.sleep", side_effect=recording_sleep):
+                return await mb.query_by_isrc("JPXX00000002")
+
+        self.assertIsNone(asyncio.run(_run_exhausted()))
+        self.assertEqual(persistent_503_calls, 3)
+
+        # 3. Client-side rate pacer spaces concurrent requests by at least min_request_interval
+        paced_times: list[float] = []
+
+        class PacedSession:
+            def get(self, *args, **kwargs):
+                paced_times.append(time.perf_counter())
+                return FakeResponse(200, payload={"recordings": [{"id": "rec-paced", "releases": []}]})
+
+            async def close(self):
+                pass
+
+        async def _run_pacing():
+            mb = MusicBrainzEnricher(min_request_interval=0.05, max_retries=0)
+            mb.session = PacedSession()
+            await asyncio.gather(
+                mb.query_by_isrc("USRC00000001"),
+                mb.query_by_isrc("USRC00000002"),
+                mb.query_by_isrc("USRC00000003"),
+            )
+
+        asyncio.run(_run_pacing())
+        self.assertEqual(len(paced_times), 3)
+        self.assertGreaterEqual(paced_times[1] - paced_times[0], 0.045)
+        self.assertGreaterEqual(paced_times[2] - paced_times[1], 0.045)
+
+    def test_lastfm_enrichment_paces_requests_and_uses_hoisted_keywords(self):
+        """LastFmEnricher paces concurrent calls and uses module-level mood/occasion keyword tuples."""
+        self.assertEqual(len(LASTFM_MOOD_KEYWORDS), 96)
+        self.assertEqual(len(LASTFM_OCCASION_KEYWORDS), 113)
+
+        class FakeResponse:
+            status = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def json(self):
+                return {
+                    "toptags": {
+                        "tag": [
+                            {"name": "Energetic"},
+                            {"name": "Workout"},
+                            {"name": "Synthwave"},
+                        ]
+                    }
+                }
+
+        call_times: list[float] = []
+
+        class FakeSession:
+            def get(self, *args, **kwargs):
+                call_times.append(time.perf_counter())
+                return FakeResponse()
+
+            async def close(self):
+                pass
+
+        async def _run_lastfm():
+            lfm = LastFmEnricher("key", min_request_interval=0.04)
+            lfm.session = FakeSession()
+            return await asyncio.gather(
+                lfm.get_track_tags("Artist 1", "Track 1"),
+                lfm.get_track_tags("Artist 2", "Track 2"),
+                lfm.get_track_tags("Artist 3", "Track 3"),
+            )
+
+        results = asyncio.run(_run_lastfm())
+        self.assertEqual(len(call_times), 3)
+        self.assertGreaterEqual(call_times[1] - call_times[0], 0.035)
+        self.assertGreaterEqual(call_times[2] - call_times[1], 0.035)
+        self.assertEqual(results[0]["mood"], ["energetic"])
+        self.assertEqual(results[0]["occasion"], ["workout"])
+        self.assertEqual(results[0]["style"], ["synthwave"])
 
 if __name__ == "__main__":
     unittest.main()
