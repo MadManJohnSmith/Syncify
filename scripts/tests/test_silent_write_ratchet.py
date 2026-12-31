@@ -6,9 +6,11 @@ registra ni se propaga. La auditoria de pilares (2026-10-19) midio 243 sitios en
 `.await.map_err(..)?`, es decir propagan y no eran silenciosos. Los lotes
 D-06a (#37) y D-06b (#38) migraron el resto a la frontera `write_or_log` y el
 suelo quedo en 19 (medido 2026-11-14 sobre el arbol con ambos lotes fusionados:
-18 que ya propagan y 1 en un bloque comentado de `main.rs`). Este test congela
-ese suelo para que la deuda no vuelva por la puerta de atras; el registro
-canonico del recuento y del suelo esta en D-06 de `docs/Deuda_Tecnica_y_UX.md`.
+18 que ya propagan y 1 en un bloque comentado de `main.rs`) y bajo a 18
+(medido 2026-12-31: 17 que ya propagan y 1 en un bloque comentado de `main.rs`).
+Este test congela ese suelo para que la deuda no vuelva por la puerta de atras;
+el registro canonico del recuento y del suelo esta en D-06 de
+`docs/Deuda_Tecnica_y_UX.md`.
 
 El suelo solo puede bajar: migrar un sitio y bajar BASELINE (con su fecha de
 medicion nueva en D-06) es siempre bienvenido; subirlo obliga a justificarlo en
@@ -24,9 +26,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_ROOT = REPO_ROOT / "src-tauri" / "src"
 # Suelo del ratchet, registrado en docs/Deuda_Tecnica_y_UX.md (D-06,
-# "Cierra") con fecha de medicion 2026-11-14. Solo puede bajar; si bajas este
+# "Cierra") con fecha de medicion 2026-12-31. Solo puede bajar; si bajas este
 # numero, actualiza tambien la cifra y la fecha en D-06.
-BASELINE = 19
+BASELINE = 18
 # \s tambien casa el salto de linea: cubre `let _ =` con la query en la
 # linea siguiente, que la metrica de una sola linea dejaba fuera (D-06a).
 PATTERN = re.compile(r"let _ =\s*sqlx::query")
@@ -112,6 +114,17 @@ class SilentWriteRatchetTests(unittest.TestCase):
         """Si el patron desaparece, el ratchet dejo de vigilar nada."""
         hits = _count_silent_writes()
         self.assertGreater(hits, 0, "el patron ya no aparece: revisa si el ratchet sigue siendo valido")
+
+    def test_the_floor_is_not_stale(self) -> None:
+        """Guardia inversa: bajar el recuento sin bajar el suelo dejaria holgura."""
+        hits = _count_silent_writes()
+        self.assertGreaterEqual(
+            hits,
+            BASELINE,
+            f"el recuento ({hits}) bajo del suelo ({BASELINE}): baja BASELINE en "
+            "scripts/tests/test_silent_write_ratchet.py y actualiza D-06 en "
+            "docs/Deuda_Tecnica_y_UX.md para que el ratchet no deje holgura.",
+        )
 
 
 if __name__ == "__main__":

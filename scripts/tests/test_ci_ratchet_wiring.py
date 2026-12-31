@@ -16,6 +16,7 @@ configuration to verify that:
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import importlib.util
 import re
@@ -413,6 +414,28 @@ class CiRatchetWiringTests(unittest.TestCase):
                     _matches_any(rel_path, push_paths),
                     f"docs-check.yml `on.push.paths` ({push_paths}) must match `{rel_path}`.",
                 )
+
+    def test_every_test_module_defines_at_least_one_test(self) -> None:
+        """Every scripts/tests/test_*.py module must define at least one test or load_tests."""
+        tests_dir = REPO_ROOT / "scripts" / "tests"
+        test_files = sorted(tests_dir.glob("test_*.py"))
+        self.assertTrue(test_files, f"No test_*.py modules found under {tests_dir}")
+        empty_modules: list[str] = []
+        for path in test_files:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            has_test = any(
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and (node.name.startswith("test_") or node.name == "load_tests")
+                for node in ast.walk(tree)
+            )
+            if not has_test:
+                empty_modules.append(str(path.relative_to(REPO_ROOT)))
+        self.assertEqual(
+            empty_modules,
+            [],
+            "Empty test modules under scripts/tests/ pass discovery with zero tests: "
+            f"{empty_modules}. Add real test_* functions or remove the empty shell.",
+        )
 
 
 if __name__ == "__main__":
