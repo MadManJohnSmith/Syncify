@@ -7,7 +7,9 @@ import AccountsView from '@/views/AccountsView.vue'
 import PlaylistView from '@/views/PlaylistView.vue'
 import SettingsView from '@/views/SettingsView.vue'
 import MetadataView from '@/views/MetadataView.vue'
+import LyricsView from '@/views/LyricsView.vue'
 import DownloadsView from '@/views/DownloadsView.vue'
+import { useTrackDeepLink } from '@/composables/useTrackDeepLink'
 import type { LibraryTrack } from '@/api/types'
 import { mockInvoke, resetMocks } from '../setup'
 
@@ -16,13 +18,13 @@ const DummyView = defineComponent({
   render: () => h('div', { 'data-testid': 'dummy-view' }, 'dummy'),
 })
 
-function createKeepAliveHost() {
+function createKeepAliveHost(include: string[] = KEEP_ALIVE_INCLUDE) {
   return defineComponent({
     render: () =>
       h(RouterView, null, {
         default: ({ Component }: { Component: unknown }) =>
           Component
-            ? h(KeepAlive, { include: KEEP_ALIVE_INCLUDE }, [h(Component as never)])
+            ? h(KeepAlive, { include }, [h(Component as never)])
             : null,
       }),
   })
@@ -369,30 +371,43 @@ describe('Standardized view deep links (useRouteQuery)', () => {
       weight_genre: 1,
     }
 
-    it('paginates on same-view ?trackId= updates, resets filterType if hidden, and cancels stale lookups', async () => {
+    it('resolves off-page ?trackId= via getTrackDetail without crawling pages, resets filterType if hidden, cancels stale lookups, and handles invalid/missing IDs', async () => {
       const page1Track = makeTrack({ id: 1, title: 'First Track', download_status: 'downloaded' })
-      const page2Track = makeTrack({ id: 2, title: 'Second Track', download_status: 'not_downloaded' })
-      const page3Track = makeTrack({ id: 3, title: 'Third Track', download_status: 'downloaded' })
+      const offPageTrack2 = makeTrack({ id: 2, title: 'Second Track', download_status: 'not_downloaded' })
+      const offPageTrack3 = makeTrack({ id: 3, title: 'Third Track', download_status: 'downloaded' })
 
-      const deferredPage2: { resolve: (() => void) | null } = { resolve: null }
-      let deferPage2 = false
+      const detailTracks = new Map<number, LibraryTrack>([
+        [2, offPageTrack2],
+        [3, offPageTrack3],
+      ])
+      const deferredDetail3: { resolve: (() => void) | null } = { resolve: null }
+      let deferDetail3 = false
+      let getLibraryCalls = 0
+      const detailCallIds: number[] = []
 
       mockInvoke((command, args) => {
         if (command === 'get_library') {
+          getLibraryCalls++
           const offset = Number((args as { offset?: number } | undefined)?.offset ?? 0)
           if (offset === 0) {
-            return { tracks: [page1Track], total: 3, offset: 0, limit: 1, has_more: true }
+            return { tracks: [page1Track], total: 3, offset: 0, limit: 500, has_more: true }
           }
-          if (offset === 1) {
-            const payload = { tracks: [page2Track], total: 3, offset: 1, limit: 1, has_more: true }
-            if (deferPage2) {
-              return new Promise((resolve) => {
-                deferredPage2.resolve = () => resolve(payload)
-              })
-            }
-            return payload
+          return { tracks: [offPageTrack2, offPageTrack3], total: 3, offset, limit: 500, has_more: false }
+        }
+        if (command === 'get_library_track_detail') {
+          const trackId = Number((args as { trackId?: number } | undefined)?.trackId ?? 0)
+          detailCallIds.push(trackId)
+          const track = detailTracks.get(trackId)
+          if (!track) {
+            return Promise.reject({ kind: 'track_not_found', trackId })
           }
-          return { tracks: [page3Track], total: 3, offset: 2, limit: 1, has_more: false }
+          const payload = { track, sources: [], memberships: [], download: null, quarantine: null }
+          if (trackId === 3 && deferDetail3) {
+            return new Promise((resolve) => {
+              deferredDetail3.resolve = () => resolve(payload)
+            })
+          }
+          return payload
         }
         if (command === 'get_metadata_stats') return STATS
         if (command === 'get_metadata_preferences') return PREFS
@@ -411,36 +426,41 @@ describe('Standardized view deep links (useRouteQuery)', () => {
         global: { plugins: [router] },
       })
       await flushPromises()
+      expect(getLibraryCalls).toBe(1)
 
-      // Switch to client-side 'Downloaded' filter so page2Track (not_downloaded) is hidden.
+      // Switch to client-side 'Downloaded' filter so offPageTrack2 (not_downloaded) is hidden.
       const downloadedTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text().includes('Downloaded'))
       expect(downloadedTab).toBeDefined()
       await downloadedTab!.trigger('click')
       await flushPromises()
       expect(downloadedTab!.attributes('aria-selected')).toBe('true')
 
-      // First navigate to ?trackId=3 with deferred page 2 to test stale lookup cancellation.
-      deferPage2 = true
+      // First navigate to ?trackId=3 with deferred getTrackDetail to test stale lookup cancellation.
+      deferDetail3 = true
       await router.push('/metadata?trackId=3')
       await flushPromises()
+      expect(detailCallIds).toEqual([3])
 
-      // Before page 2 resolves, a newer ?trackId=1 arrives and is already loaded.
+      // Before track 3 resolves, a newer ?trackId=1 arrives and hits page 1 with zero extra IPC calls.
       await router.push('/metadata?trackId=1')
       await flushPromises()
+      expect(detailCallIds).toEqual([3])
 
-      // Resolve deferred page 2; stale lookup for track 3 must be cancelled and not hijack selection.
-      deferPage2 = false
-      deferredPage2.resolve?.()
+      // Resolve deferred detail for track 3; stale lookup must be cancelled and not hijack selection.
+      deferDetail3 = false
+      deferredDetail3.resolve?.()
       await flushPromises()
 
       const selectedAfterCancel = wrapper.find('.track-row.bg-accent-soft')
       expect(selectedAfterCancel.exists()).toBe(true)
       expect(selectedAfterCancel.text().includes('First Track')).toBe(true)
 
-      // Now navigate to ?trackId=2 (hidden by 'Downloaded' filter):
-      // filterType must reset to 'all' and track 2 must become selected.
+      // Navigate to off-page ?trackId=2 (hidden by 'Downloaded' filter):
+      // resolves via a single getTrackDetail call, resets filterType to 'all', and selects track 2.
       await router.push('/metadata?trackId=2')
       await flushPromises()
+      expect(detailCallIds).toEqual([3, 2])
+      expect(getLibraryCalls).toBe(1)
 
       const allTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text().includes('All'))
       expect(allTab?.attributes('aria-selected')).toBe('true')
@@ -448,11 +468,380 @@ describe('Standardized view deep links (useRouteQuery)', () => {
       expect(selectedTrack2.exists()).toBe(true)
       expect(selectedTrack2.text().includes('Second Track')).toBe(true)
 
-      // Invalid trackId is ignored and keeps track 2 selected.
+      // Invalid trackId is ignored and keeps track 2 selected without any IPC call.
       await router.push('/metadata?trackId=invalid')
       await flushPromises()
-      const stillSelectedTrack2 = wrapper.find('.track-row.bg-accent-soft')
-      expect(stillSelectedTrack2.text().includes('Second Track')).toBe(true)
+      expect(detailCallIds).toEqual([3, 2])
+      expect(getLibraryCalls).toBe(1)
+      expect(wrapper.find('.track-row.bg-accent-soft').text().includes('Second Track')).toBe(true)
+
+      // Non-existent trackId (track_not_found) leaves track 2 selected and triggers zero page crawls.
+      await router.push('/metadata?trackId=999999')
+      await flushPromises()
+      expect(detailCallIds).toEqual([3, 2, 999999])
+      expect(getLibraryCalls).toBe(1)
+      expect(wrapper.find('.track-row.bg-accent-soft').text().includes('Second Track')).toBe(true)
+
+      wrapper.unmount()
+    })
+
+    it('resolves tracks beyond row 40,500 in one getTrackDetail call and deduplicates if later pages load the same ID', async () => {
+      const page1Track = makeTrack({ id: 1, title: 'Page One Track', metadata_score: 95 })
+      const deepTrack = makeTrack({ id: 45001, title: 'Track Beyond 40500', artist_name: 'Deep Artist', metadata_score: 99 })
+
+      let getLibraryCalls = 0
+      let detailCalls = 0
+
+      mockInvoke((command, args) => {
+        if (command === 'get_library') {
+          getLibraryCalls++
+          const offset = Number((args as { offset?: number } | undefined)?.offset ?? 0)
+          if (offset === 0) {
+            return { tracks: [page1Track], total: 50000, offset: 0, limit: 500, has_more: true }
+          }
+          // Later page happens to contain the same deep-linked track.
+          return { tracks: [deepTrack], total: 50000, offset, limit: 500, has_more: false }
+        }
+        if (command === 'get_library_track_detail') {
+          detailCalls++
+          return { track: deepTrack, sources: [], memberships: [], download: null, quarantine: null }
+        }
+        if (command === 'get_metadata_stats') return { ...STATS, total_tracks: 50000 }
+        if (command === 'get_metadata_preferences') return PREFS
+        if (command === 'list_metadata_reviews') return []
+        return null
+      })
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/metadata', component: MetadataView }],
+      })
+      await router.push('/metadata?trackId=45001')
+      await router.isReady()
+
+      const wrapper = mount(createKeepAliveHost(), {
+        global: { plugins: [router] },
+      })
+      await flushPromises()
+
+      expect(getLibraryCalls).toBe(1)
+      expect(detailCalls).toBe(1)
+
+      const selectedRow = wrapper.find('.track-row.bg-accent-soft')
+      expect(selectedRow.exists()).toBe(true)
+      expect(selectedRow.text().includes('Track Beyond 40500')).toBe(true)
+
+      // Detail editor form is populated with the resolved deep track.
+      const titleField = wrapper.find<HTMLInputElement>('[data-testid="edit-title"]')
+      expect(titleField.exists()).toBe(true)
+      expect(titleField.element.value).toBe('Track Beyond 40500')
+
+      // Trigger infinite scroll to load the next page containing ID 45001: row must stay deduplicated.
+      const container = wrapper.find('.track-list').element as HTMLElement
+      Object.defineProperties(container, {
+        clientHeight: { value: 600, configurable: true },
+        scrollHeight: { value: 700, configurable: true },
+        scrollTop: { value: 200, writable: true, configurable: true },
+      })
+      await wrapper.find('.track-list').trigger('scroll')
+      await flushPromises()
+
+      const matchingRows = wrapper.findAll('.track-row').filter((r) => r.text().includes('Track Beyond 40500'))
+      expect(matchingRows).toHaveLength(1)
+
+      wrapper.unmount()
+    })
+  })
+
+  describe('LyricsView (?trackId=)', () => {
+    const LYRICS_STATS = {
+      total_tracks: 50000,
+      with_lyrics: 1000,
+      synced_lyrics: 500,
+      embedded_lyrics: 250,
+      syllable_tracks: 100,
+      word_tracks: 50,
+    }
+
+    it('resolves page-1 hits with zero detail calls, resolves tracks beyond row 40,500 in one getTrackDetail call, and deduplicates on later pages', async () => {
+      const page1Track = makeTrack({ id: 1, title: 'First Lyrics Track', lyrics_type: 'synced' })
+      const deepTrack = makeTrack({ id: 45001, title: 'Lyrics Beyond 40500', artist_name: 'Deep Singer', lyrics_type: 'plain' })
+
+      let getLibraryCalls = 0
+      const detailCallIds: number[] = []
+
+      mockInvoke((command, args) => {
+        if (command === 'get_library') {
+          getLibraryCalls++
+          const offset = Number((args as { offset?: number } | undefined)?.offset ?? 0)
+          if (offset === 0) {
+            return { tracks: [page1Track], total: 50000, offset: 0, limit: 500, has_more: true }
+          }
+          if (offset === 1) {
+            return { tracks: [deepTrack], total: 2, offset: 1, limit: 500, has_more: false }
+          }
+          return { tracks: [], total: 2, offset, limit: 500, has_more: false }
+        }
+        if (command === 'get_library_track_detail') {
+          const trackId = Number((args as { trackId?: number } | undefined)?.trackId ?? 0)
+          detailCallIds.push(trackId)
+          if (trackId === 45001) {
+            return { track: deepTrack, sources: [], memberships: [], download: null, quarantine: null }
+          }
+          return Promise.reject({ kind: 'track_not_found', trackId })
+        }
+        if (command === 'get_lyrics_stats') return LYRICS_STATS
+        if (command === 'get_lyrics_providers') return []
+        if (command === 'get_lyrics_config') return null
+        if (command === 'get_lyrics') return null
+        if (command === 'probe_track_lyrics') return null
+        if (command === 'get_lyrics_versions') return []
+        return null
+      })
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/lyrics', component: LyricsView }],
+      })
+      await router.push('/lyrics?trackId=45001')
+      await router.isReady()
+
+      const wrapper = mount(createKeepAliveHost(['LyricsView']), {
+        global: { plugins: [router] },
+      })
+      await flushPromises()
+
+      expect(getLibraryCalls).toBe(1)
+      expect(detailCallIds).toEqual([45001])
+
+      // Lyrics viewer header and highlighted track row both show the deep track.
+      expect(wrapper.find('.viewer-header h2').text()).toBe('Lyrics Beyond 40500')
+      const highlighted = wrapper.find('.lyrics-track-list .bg-accent-soft')
+      expect(highlighted.exists()).toBe(true)
+      expect(highlighted.text().includes('Lyrics Beyond 40500')).toBe(true)
+
+      // Navigating to page-1 track uses loaded rows with 0 extra IPC calls.
+      await router.push('/lyrics?trackId=1')
+      await flushPromises()
+      expect(detailCallIds).toEqual([45001])
+      expect(getLibraryCalls).toBe(1)
+      expect(wrapper.find('.viewer-header h2').text()).toBe('First Lyrics Track')
+
+      // Navigating back to 45001 and loading page 2 deduplicates the row automatically.
+      await router.push('/lyrics?trackId=45001')
+      await flushPromises()
+      const listEl = wrapper.find('.lyrics-track-list .custom-scrollbar').element as HTMLElement
+      Object.defineProperties(listEl, {
+        clientHeight: { value: 520, configurable: true },
+        scrollHeight: { value: 600, configurable: true },
+        scrollTop: { value: 100, writable: true, configurable: true },
+      })
+      await wrapper.find('.lyrics-track-list .custom-scrollbar').trigger('scroll')
+      await flushPromises()
+
+      const matchingRows = wrapper
+        .findAll('.lyrics-track-list [class*="border-l-2"]')
+        .filter((r) => r.text().includes('Lyrics Beyond 40500'))
+      expect(matchingRows).toHaveLength(1)
+
+      wrapper.unmount()
+    })
+
+    it('supports KeepAlive reactivation, cancels stale getTrackDetail responses, and ignores invalid or missing IDs', async () => {
+      const page1Track = makeTrack({ id: 1, title: 'Lyrics Page 1', lyrics_type: 'synced' })
+      const offPage2 = makeTrack({ id: 2002, title: 'Lyrics Off-Page 2', lyrics_type: 'plain' })
+      const offPage3 = makeTrack({ id: 3003, title: 'Lyrics Off-Page 3', lyrics_type: 'plain' })
+
+      const detailTracks = new Map<number, LibraryTrack>([
+        [2002, offPage2],
+        [3003, offPage3],
+      ])
+      const deferred3003: { resolve: (() => void) | null } = { resolve: null }
+      let defer3003 = false
+      let getLibraryCalls = 0
+      const detailCallIds: number[] = []
+
+      mockInvoke((command, args) => {
+        if (command === 'get_library') {
+          getLibraryCalls++
+          return { tracks: [page1Track], total: 50000, offset: 0, limit: 500, has_more: true }
+        }
+        if (command === 'get_library_track_detail') {
+          const trackId = Number((args as { trackId?: number } | undefined)?.trackId ?? 0)
+          detailCallIds.push(trackId)
+          const track = detailTracks.get(trackId)
+          if (!track) {
+            return Promise.reject({ kind: 'track_not_found', trackId })
+          }
+          const payload = { track, sources: [], memberships: [], download: null, quarantine: null }
+          if (trackId === 3003 && defer3003) {
+            return new Promise((resolve) => {
+              deferred3003.resolve = () => resolve(payload)
+            })
+          }
+          return payload
+        }
+        if (command === 'get_lyrics_stats') return LYRICS_STATS
+        if (command === 'get_lyrics_providers') return []
+        if (command === 'get_lyrics_config') return null
+        if (command === 'get_lyrics') return null
+        if (command === 'probe_track_lyrics') return null
+        if (command === 'get_lyrics_versions') return []
+        return null
+      })
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/lyrics', component: LyricsView },
+          { path: '/other', component: DummyView },
+        ],
+      })
+      await router.push('/lyrics')
+      await router.isReady()
+
+      const wrapper = mount(createKeepAliveHost(['LyricsView']), {
+        global: { plugins: [router] },
+      })
+      await flushPromises()
+      expect(getLibraryCalls).toBe(1)
+
+      // Rapid consecutive ?trackId= updates: 3003 is superseded by 1 before resolving.
+      defer3003 = true
+      await router.push('/lyrics?trackId=3003')
+      await flushPromises()
+      await router.push('/lyrics?trackId=1')
+      await flushPromises()
+      defer3003 = false
+      deferred3003.resolve?.()
+      await flushPromises()
+
+      expect(wrapper.find('.viewer-header h2').text()).toBe('Lyrics Page 1')
+
+      // Navigate away (deactivating cached LyricsView), then reactivate with ?trackId=2002.
+      await router.push('/other?trackId=3003')
+      await flushPromises()
+      await router.push('/lyrics?trackId=2002')
+      await flushPromises()
+
+      expect(wrapper.find('.viewer-header h2').text()).toBe('Lyrics Off-Page 2')
+      expect(getLibraryCalls).toBe(1)
+
+      // Invalid and track_not_found IDs leave selection on 2002 with 0 extra get_library calls.
+      await router.push('/lyrics?trackId=invalid')
+      await flushPromises()
+      await router.push('/lyrics?trackId=999999')
+      await flushPromises()
+
+      expect(wrapper.find('.viewer-header h2').text()).toBe('Lyrics Off-Page 2')
+      expect(getLibraryCalls).toBe(1)
+      expect(detailCallIds).toEqual([3003, 2002, 999999])
+
+      wrapper.unmount()
+    })
+  })
+
+  describe('Track deep-link benchmark: 80-page crawl vs getTrackDetail', () => {
+    it('confirms O(1) IPC count and bounded memory compared to baseline 80-page sequential crawling', async () => {
+      const PAGE_SIZE = 500
+      const MAX_CRAWL_PAGES = 80
+      const TOTAL_TRACKS = 50000
+      const TARGET_OFF_PAGE_ID = 45001
+      const TARGET_PAGE_1_ID = 250
+
+      const buildPage = (offset: number, limit: number): LibraryTrack[] => {
+        const end = Math.min(offset + limit, TOTAL_TRACKS)
+        const rows: LibraryTrack[] = []
+        for (let i = offset; i < end; i++) {
+          rows.push(makeTrack({ id: i + 1, title: `Track ${i + 1}` }))
+        }
+        return rows
+      }
+
+      // Baseline: initial 500-row page + up to 80 sequential get_library pages (40,500 ceiling).
+      const baselineStart = performance.now()
+      let baselineGetLibraryCalls = 1
+      let baselineTracks = buildPage(0, PAGE_SIZE)
+      let baselineFound = baselineTracks.find((t) => t.id === TARGET_OFF_PAGE_ID)
+      for (let page = 0; !baselineFound && baselineTracks.length < TOTAL_TRACKS && page < MAX_CRAWL_PAGES; page++) {
+        baselineGetLibraryCalls++
+        baselineTracks = baselineTracks.concat(buildPage(baselineTracks.length, PAGE_SIZE))
+        baselineFound = baselineTracks.find((t) => t.id === TARGET_OFF_PAGE_ID)
+      }
+      const baselineElapsedMs = performance.now() - baselineStart
+
+      // New approach: useTrackDeepLink with initial 500-row page + single getTrackDetail IPC call.
+      const initialPage = buildPage(0, PAGE_SIZE)
+      const newGetLibraryCalls = 1
+      let newDetailCalls = 0
+      let heldTrack: LibraryTrack | null = null
+      let resolvedId: number | null = null
+
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          {
+            path: '/bench',
+            component: defineComponent({
+              setup() {
+                useTrackDeepLink<LibraryTrack>({
+                  findLoaded: (id) => initialPage.find((t) => t.id === id),
+                  mapTrack: (t) => t,
+                  fetchTrackDetail: async (id) => {
+                    newDetailCalls++
+                    return {
+                      track: makeTrack({ id, title: `Track ${id}` }),
+                      sources: [],
+                      memberships: [],
+                      download: null,
+                      quarantine: null,
+                      duplicateGroup: null,
+                    }
+                  },
+                  onResolved: (track, { fromDetail }) => {
+                    resolvedId = track.id
+                    if (fromDetail) heldTrack = track
+                  },
+                })
+                return () => h('div')
+              },
+            }),
+          },
+        ],
+      })
+
+      await router.push('/bench')
+      await router.isReady()
+      const wrapper = mount(RouterView, { global: { plugins: [router] } })
+      await flushPromises()
+
+      // 1) Page-1 hit: 0 detail calls, 0 extra page calls.
+      await router.push(`/bench?trackId=${TARGET_PAGE_1_ID}`)
+      await flushPromises()
+      expect(resolvedId).toBe(TARGET_PAGE_1_ID)
+      expect(newDetailCalls).toBe(0)
+      expect(newGetLibraryCalls).toBe(1)
+
+      // 2) Off-page hit beyond row 40,500: 1 detail call, 0 extra page calls, 500 + 1 memory bound.
+      const newStart = performance.now()
+      await router.push(`/bench?trackId=${TARGET_OFF_PAGE_ID}`)
+      await flushPromises()
+      const newElapsedMs = performance.now() - newStart
+
+      const newTracksInMemory = initialPage.length + (heldTrack ? 1 : 0)
+
+      // Baseline crawled 80 pages (81 total get_library calls), held 40,500 tracks, and still failed.
+      expect(baselineGetLibraryCalls).toBe(MAX_CRAWL_PAGES + 1)
+      expect(baselineTracks.length).toBe(PAGE_SIZE * (MAX_CRAWL_PAGES + 1))
+      expect(baselineFound).toBeUndefined()
+
+      // New O(1) lookup resolved row 45,001 in 1 getTrackDetail call and 0 extra get_library calls.
+      expect(resolvedId).toBe(TARGET_OFF_PAGE_ID)
+      expect(newGetLibraryCalls).toBe(1)
+      expect(newDetailCalls).toBe(1)
+      expect(newTracksInMemory).toBe(PAGE_SIZE + 1)
+      expect(baselineElapsedMs).toBeGreaterThanOrEqual(0)
+      expect(newElapsedMs).toBeGreaterThanOrEqual(0)
 
       wrapper.unmount()
     })

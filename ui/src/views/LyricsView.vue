@@ -1358,7 +1358,7 @@ import LyricsPlaybackBar from '@/components/lyrics/LyricsPlaybackBar.vue'
 import LyricsWaveformSlider from '@/components/lyrics/LyricsWaveformSlider.vue'
 import LyricsSyncScrubber from '@/components/lyrics/LyricsSyncScrubber.vue'
 import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import { ICONS } from '@/design/icons'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -1371,6 +1371,7 @@ import { TauriEvents } from '@/api/tauri'
 import { formatUserError } from '@/api/errorCatalog'
 import { usePlayer } from '../composables/usePlayer'
 import { useGlobalTasks } from '../composables/useGlobalTasks'
+import { useTrackDeepLink } from '@/composables/useTrackDeepLink'
 import LyricsTypeBadge from '../components/LyricsTypeBadge.vue'
 import { useLyricsSettings } from '../composables/useLyricsSettings'
 import { syncLevelLabel } from '../utils/lyricsType'
@@ -1470,7 +1471,11 @@ const playbackPositionSource = { positionSec: playbackPosition }
 
 // Real data refs
 const tracks = ref<LibraryTrack[]>([])
-const route = useRoute()
+// PL-45: la fila elegida se recuerda aunque una recarga o una búsqueda la
+// dejen fuera de las páginas cargadas; la cabecera no se queda en blanco.
+const selectedRow = ref<LibraryTrack | null>(null)
+/** Texto de búsqueda con el que se pidió la lista cargada. */
+const loadedQuery = ref('')
 const currentLyrics = ref<Lyrics | null>(null)
 const lyricsStats = ref({
   total_tracks: 0,
@@ -1585,6 +1590,15 @@ function safeFileName(s: string): string {
 
 const filteredTracks = computed(() => {
   let result = [...tracks.value]
+  const held = selectedRow.value
+  if (
+    !loadedQuery.value
+    && held
+    && held.id === selectedTrackId.value
+    && !result.some(t => t.id === held.id)
+  ) {
+    result.unshift(held)
+  }
   
   // X-10: el texto ya lo filtra el servidor (título, artista o álbum, sin
   // acentos); repetirlo aquí quitaba aciertos válidos.
@@ -1685,10 +1699,6 @@ const activeLyrics = computed<Lyrics | null>(() => (
     ? currentLyrics.value
     : null
 ))
-
-// PL-45: la fila elegida se recuerda aunque una recarga o una búsqueda la
-// dejen fuera de las páginas cargadas; la cabecera no se queda en blanco.
-const selectedRow = ref<LibraryTrack | null>(null)
 
 const isLoadingLyrics = ref(false)
 
@@ -1853,8 +1863,6 @@ async function fetchLyricsTracksPage(offset: number) {
   })
 }
 
-/** Texto de búsqueda con el que se pidió la lista cargada. */
-const loadedQuery = ref('')
 const loadError = ref<string | null>(null)
 
 async function loadTracks() {
@@ -3842,29 +3850,38 @@ function mapLyricsType(type: string | null): 'synced' | 'unsynced' | 'instrument
   return 'none'
 }
 
+let initialLyricsLoad: Promise<void> | null = null
+
 // Initialize
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKeydown)
-  await Promise.all([loadTracks(), loadLyricsStats(), loadProviderSettings()])
-  // Con ?trackId (abrir las letras de una pista desde otra vista) se siguen
-  // pidiendo páginas hasta encontrarla, y se selecciona y se trae a la vista.
-  const targetId = Number(route?.query?.trackId)
-  if (Number.isFinite(targetId) && targetId > 0) {
-    let found = tracks.value.find(t => t.id === targetId)
-    for (let page = 0; !found && tracksHasMore.value && page < 80; page++) {
-      await loadMoreTracks()
-      found = tracks.value.find(t => t.id === targetId)
+  initialLyricsLoad = Promise.all([loadTracks(), loadLyricsStats(), loadProviderSettings()])
+    .then(() => undefined)
+    .catch((err) => {
+      console.error('Failed to load initial lyrics:', err)
+    })
+  await initialLyricsLoad
+})
+
+useTrackDeepLink<LibraryTrack>({
+  waitForInitialLoad: () => initialLyricsLoad,
+  findLoaded: (targetId) =>
+    tracks.value.find(t => t.id === targetId)
+    ?? (selectedRow.value?.id === targetId ? selectedRow.value : undefined),
+  mapTrack: (track) => track,
+  onResolved: async (found, { targetId, isCurrent }) => {
+    selectTrack(found)
+    if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+      filterType.value = 'all'
     }
-    if (found) {
-      selectTrack(found)
-      await nextTick()
-      const index = filteredTracks.value.findIndex(t => t.id === targetId)
-      if (index >= 0 && trackListRef.value) {
-        trackListRef.value.scrollTop = Math.max(0, (index - 1) * trackRowHeight.value)
-        trackScrollTop.value = trackListRef.value.scrollTop
-      }
+    await nextTick()
+    if (!isCurrent()) return
+    const index = filteredTracks.value.findIndex(t => t.id === targetId)
+    if (index >= 0 && trackListRef.value) {
+      trackListRef.value.scrollTop = Math.max(0, (index - 1) * trackRowHeight.value)
+      trackScrollTop.value = trackListRef.value.scrollTop
     }
-  }
+  },
 })
 
 onUnmounted(() => {
