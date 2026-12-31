@@ -1643,7 +1643,8 @@ import {
 } from '@/api/playlists'
 import { accountsApi } from '@/api/accounts'
 import { syncRunsApi } from '@/api/syncRuns'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { useDownloadEnqueue } from '@/composables/useDownloadEnqueue'
+import { reportSourceAwareError } from '@/composables/useActionError'
 import { defaultDownloadQuality } from '@/api/settings'
 import type {
   Account,
@@ -1726,6 +1727,7 @@ const route = useRoute()
 // State
 const searchQuery = ref('')
 // Tipo de playlist en el filtro estándar: oculta las secciones de la lista.
+const { enqueueTrackDownload, enqueueTrackBatchDownload } = useDownloadEnqueue()
 const playlistKind = ref<'all' | 'local' | 'smart' | 'imported'>('all')
 const selectedPlaylist = ref<any>(null)
 const selectedTracks = ref<number[]>([])
@@ -2622,19 +2624,12 @@ async function queueSelectedTracks() {
 async function downloadSelectedTracks() {
   const ids = selectedTracks.value
   if (ids.length === 0) return
-  try {
-    const res = await enqueueDownloads({
-      target: 'tracks',
-      trackIds: ids,
-      qualityPreference: await defaultDownloadQuality(),
-      allowFallback: true,
-    })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Nothing queued', refusal)
-    else toast.success('Queued for download', `${res.enqueued} track${res.enqueued === 1 ? '' : 's'}`)
-  } catch (err) {
-    toast.error('Could not queue downloads', String(err))
-  }
+  await enqueueTrackBatchDownload({
+    trackIds: ids,
+    qualityPreference: await defaultDownloadQuality(),
+    allowFallback: true,
+    errorTitle: 'Could not queue downloads',
+  })
 }
 
 async function removeSelectedTracks() {
@@ -3635,8 +3630,7 @@ async function downloadMissingTracks() {
     }
 
     // Same policy as manual queueing in Library: priority 50, the user's quality, fallback allowed.
-    const res = await enqueueDownloads({
-      target: 'tracks',
+    const res = await enqueueTrackBatchDownload({
       trackIds: missingIds,
       priority: 50,
       // P-09: «Default» sigue tu límite de Settings; antes forzaba Hi-Res.
@@ -3644,28 +3638,25 @@ async function downloadMissingTracks() {
       allowFallback: true,
       jobKind: 'playlist',
       playlistId,
+      successTitle: 'Tracks queued',
+      successDescription: (result) => `${result.enqueued} of ${missingIds.length} in the download queue.`,
     })
 
-    const enqueued = res.enqueued
-    downloadResult.value = {
-      mode: 'queue',
-      enqueued,
-      deduplicated: res.deduplicated,
-      skipped: res.skipped,
-      skipReason: res.skipReasons[0],
+    if (res) {
+      downloadResult.value = {
+        mode: 'queue',
+        enqueued: res.enqueued,
+        deduplicated: res.deduplicated,
+        skipped: res.skipped,
+        skipReason: res.skipReasons[0],
+      }
+      showDownloadModal.value = false
     }
-    // P-10: con 0 en cola no hay éxito que anunciar; se dice por qué.
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Nothing queued', refusal)
-    else toast.success('Tracks queued', `${enqueued} of ${missingIds.length} in the download queue.`)
-    showDownloadModal.value = false
-  } catch (error: any) {
-    const errStr = String(error?.message || error || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'Some tracks have no download provider available.')
-    } else {
-      toast.error(`Could not queue playlist: ${errStr}`)
-    }
+  } catch (error) {
+    reportSourceAwareError({
+      error,
+      fallbackTitle: 'Failed to queue download',
+    })
   } finally {
     isQueueingMissing.value = false
   }
@@ -3678,34 +3669,22 @@ function missingReasonLabel(reason: string): string {
 }
 
 async function downloadTrack(track: any) {
-  try {
-    // Item 63: a track whose available source is Tidal (and not Qobuz) asks
-    // for Tidal, so it downloads through the Tidal pipeline with the same
-    // queue, states and progress as a Qobuz download.
-    const availableServices = String(track.available_services || track.services || '')
-      .split(',')
-      .map(s => s.trim().toLowerCase())
-      .filter(Boolean)
-    const tidalOnly = availableServices.includes('tidal') && !availableServices.includes('qobuz')
+  // Item 63: a track whose available source is Tidal (and not Qobuz) asks
+  // for Tidal, so it downloads through the Tidal pipeline with the same
+  // queue, states and progress as a Qobuz download.
+  const availableServices = String(track.available_services || track.services || '')
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean)
+  const tidalOnly = availableServices.includes('tidal') && !availableServices.includes('qobuz')
 
-    const res = await enqueueDownloads({
-      target: 'tracks',
-      trackIds: [track.id],
-      ...(tidalOnly ? { serviceName: 'tidal' } : {}),
-      qualityPreference: await defaultDownloadQuality(),
-      allowFallback: true,
-    })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Not queued', `${track.title}: ${refusal}`)
-    else toast.success('Queued for download', track.title)
-  } catch (error: any) {
-    const errStr = String(error?.message || error || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${track.title}" has no available provider source.`)
-    } else {
-      toast.error(`Failed to enqueue: ${errStr}`)
-    }
-  }
+  await enqueueTrackDownload({
+    trackId: track.id,
+    title: track.title,
+    serviceName: tidalOnly ? 'tidal' : undefined,
+    qualityPreference: await defaultDownloadQuality(),
+    allowFallback: true,
+  })
 }
 
 /**

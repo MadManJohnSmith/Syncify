@@ -4,7 +4,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useToast, MAX_VISIBLE_TOASTS } from '@/composables/useToast'
-import { formatActionError, reportActionError } from '@/composables/useActionError'
+import {
+  formatActionError,
+  isSourceIdentityMissing,
+  reportActionError,
+  reportSourceAwareError,
+} from '@/composables/useActionError'
 
 describe('useToast pauseToast & resumeToast', () => {
   beforeEach(() => {
@@ -169,5 +174,39 @@ describe('useActionError helper', () => {
 
     errorSpy.mockRestore()
     warnSpy.mockRestore()
+  })
+
+  it('classifies SourceIdentityMissing errors and displays standard or fallback error toasts', () => {
+    const missingErr = new Error('SourceIdentityMissing: track has no source\n    at play (View.vue:1:1)')
+    expect(isSourceIdentityMissing(missingErr)).toBe(true)
+    expect(isSourceIdentityMissing(new Error('Network offline'))).toBe(false)
+
+    const missingResult = reportSourceAwareError({
+      error: missingErr,
+      fallbackTitle: 'Playback error',
+      missingSourceMessage: 'This track has no available streaming provider source.',
+    })
+    expect(missingResult.isSourceIdentityMissing).toBe(true)
+    expect(missingResult.message).toBe('This track has no available streaming provider source.')
+
+    const fallbackResult = reportSourceAwareError({
+      error: new Error('Backend timeout\nstack backtrace:\n  0: rust_begin_unwind'),
+      fallbackTitle: 'Failed to queue tracks',
+    })
+    expect(fallbackResult.isSourceIdentityMissing).toBe(false)
+    expect(fallbackResult.message).toBe('Backend timeout')
+
+    const { toasts } = useToast()
+    expect(toasts.value).toHaveLength(2)
+    expect(toasts.value[0]).toMatchObject({
+      type: 'error',
+      title: 'Failed to queue tracks',
+      description: 'Backend timeout',
+    })
+    expect(toasts.value[1]).toMatchObject({
+      type: 'error',
+      title: 'Source identity missing',
+      description: 'This track has no available streaming provider source.',
+    })
   })
 })

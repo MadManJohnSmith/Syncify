@@ -125,4 +125,28 @@ describe('useEntityActions: single-query artist actions', () => {
         expect(cmds).toContain('enqueue_downloads')
         expect(cmds).not.toContain('query_library_artist_tracks')
     })
+
+    it('trackHandlers.downloadFrom delegates provider-specific options through useDownloadEnqueue', async () => {
+        invokeMock.mockImplementation(async (cmd: string) => {
+            if (cmd === 'enqueue_downloads') {
+                return { jobId: 2, selected: 1, enqueued: 1, deduplicated: 0, skipped: 0, skipReasons: [], tracks: [] }
+            }
+            return []
+        })
+
+        const { trackHandlers } = useEntityActions()
+        await trackHandlers({ id: 77, title: 'Wave', artist: 'X' }).downloadFrom?.('tidal', 'LOSSLESS')
+
+        const enqueueCall = invokeMock.mock.calls.find(([cmd]) => cmd === 'enqueue_downloads')
+        expect(enqueueCall).toBeDefined()
+        expect(enqueueCall?.[1]).toEqual({
+            request: {
+                target: 'tracks',
+                trackIds: [77],
+                serviceName: 'tidal',
+                qualityPreference: 'lossless',
+                allowFallback: false,
+            },
+        })
+    })
 })

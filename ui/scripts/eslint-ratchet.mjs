@@ -8,7 +8,7 @@ import { ESLint } from 'eslint'
 // so no unratcheted headroom is left behind, and promote the rule to `error`
 // in `ui/eslint.config.js` once its floor reaches 0.
 export const RULE_WARNING_FLOORS = Object.freeze({
-  '@typescript-eslint/no-explicit-any': 375,
+  '@typescript-eslint/no-explicit-any': 367,
 })
 
 export const UNKNOWN_RULE_ID = '<unknown>'

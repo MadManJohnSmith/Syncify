@@ -434,7 +434,8 @@ import {
 } from '@/api/albumEditions'
 import AlbumExportModal from '@/components/AlbumExportModal.vue'
 import { formatServiceName } from '@/utils/serviceMetadata'
-import { enqueueDownloads, enqueueRefusal } from '@/api/downloadEnqueue'
+import { useDownloadEnqueue } from '@/composables/useDownloadEnqueue'
+import { reportSourceAwareError } from '@/composables/useActionError'
 import QualitySplitButton from '@/components/QualitySplitButton.vue'
 import type { JobQuality } from '@/utils/downloadQuality'
 import { useToast } from '@/composables/useToast'
@@ -458,6 +459,7 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const player = usePlayer()
+const { enqueueTrackDownload, enqueueTrackBatchDownload } = useDownloadEnqueue()
 const entityActions = useEntityActions()
 const { density } = useDensity()
 
@@ -487,28 +489,17 @@ async function downloadAlbum(quality?: JobQuality) {
     toast.warning('No tracks to download', 'This album has no owned tracks in your library to download.')
     return
   }
-  try {
-    const res = await enqueueDownloads({
-      target: 'tracks',
-      trackIds,
-      allowFallback: true,
-      jobKind: 'album',
-      // C-47: el job lleva el nombre del álbum en Downloads.
-      jobLabel: album.value.title,
-      // P-09/D-30: «Default» pide tu límite de Settings.
-      qualityPreference: quality ?? await defaultDownloadQuality(),
-    })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Nothing queued', refusal)
-    else toast.success('Queued for download', `${res.enqueued} tracks from ${album.value.title}`)
-  } catch (err: any) {
-    const errStr = String(err?.message || err || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'One or more tracks have no available streaming provider source.')
-    } else {
-      toast.error('Failed to queue download', errStr)
-    }
-  }
+  const albumTitle = album.value.title
+  await enqueueTrackBatchDownload({
+    trackIds,
+    allowFallback: true,
+    jobKind: 'album',
+    // C-47: el job lleva el nombre del álbum en Downloads.
+    jobLabel: albumTitle,
+    // P-09/D-30: «Default» pide tu límite de Settings.
+    qualityPreference: quality ?? await defaultDownloadQuality(),
+    successDescription: (res) => `${res.enqueued} tracks from ${albumTitle}`,
+  })
 }
 
 /** L-46: la página del artista de una pista (el detalle no trae su id). */
@@ -865,13 +856,11 @@ async function playAlbum(startIndex = 0) {
     const queue = ownedRows.value.slice(startIndex).map(toPlayerTrack)
     await player.playFrom(queue)
     toast.success('Playing album', `${album.value.title} · ${ownedRows.value.length} tracks queued`)
-  } catch (err: any) {
-    const errStr = String(err?.message || err || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', 'One or more tracks have no available streaming provider source.')
-    } else {
-      toast.error('Failed to queue tracks', errStr)
-    }
+  } catch (err) {
+    reportSourceAwareError({
+      error: err,
+      fallbackTitle: 'Failed to queue tracks',
+    })
   }
 }
 
@@ -880,19 +869,7 @@ function showMetadata(trackId: number) {
 }
 
 async function downloadTrack(trackId: number, title: string) {
-  try {
-    const res = await enqueueDownloads({ target: 'tracks', trackIds: [trackId], allowFallback: true })
-    const refusal = enqueueRefusal(res)
-    if (refusal) toast.warning('Not queued', `${title}: ${refusal}`)
-    else toast.success('Queued for download', title)
-  } catch (err: any) {
-    const errStr = String(err?.message || err || '')
-    if (errStr.includes('SourceIdentityMissing')) {
-      toast.error('Source identity missing', `Track "${title}" has no available streaming provider source.`)
-    } else {
-      toast.error('Failed to queue download', errStr)
-    }
-  }
+  await enqueueTrackDownload({ trackId, title })
 }
 
 // El corazón de la cabecera sigue los cambios hechos en otro sitio.
