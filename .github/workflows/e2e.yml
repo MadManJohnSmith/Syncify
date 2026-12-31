@@ -128,29 +128,19 @@ jobs:
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
         python-version: '3.11'
-    - id: pip-cache
-      name: Restaurar caché de pip
+    - name: Entorno Python de los puentes (.venv, como en local) con caché pip
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Sin él la app intenta `pip install` al arrancar, sin red, y cada
+      # puente cae al Python del sistema sin dependencias.
+      uses: ./.github/actions/pip-cache-install
       with:
-        path: ~/.cache/pip
         key: pip-v2-e2e-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt', 'scripts/e2e/requirements.in') }}
         restore-keys: |
           pip-v2-e2e-${{ runner.os }}-py3.11-
           pip-v2-${{ runner.os }}-py3.11-
-    - name: Entorno Python de los puentes (.venv, como en local)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      # Sin él la app intenta `pip install` al arrancar, sin red, y cada
-      # puente cae al Python del sistema sin dependencias.
-      run: |
-        python3 -m venv .venv
-        .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt -r scripts/e2e/requirements.in
-    - name: Guardar caché de pip (solo main)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/pip
-        key: pip-v2-e2e-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt', 'scripts/e2e/requirements.in') }}
+        install-command: |
+          python3 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check -q -r scripts/requirements.txt -r scripts/e2e/requirements.in
     - name: Abrir namespaces de usuario sin privilegios
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       # Ubuntu 24.04 los restringe con AppArmor; `unshare -rn` los necesita.
@@ -243,27 +233,16 @@ jobs:
       run: |
         mkdir -p python
         printf 'Marcador de CI (ver ci.yml): tauri-build exige que ../python/**/* matchee.\n' > python/CI-RESOURCE-PLACEHOLDER.txt
-    - id: pip-cache
-      name: Restaurar caché de pip
+    - name: Entorno Python de los puentes (.venv) con caché pip
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: ./.github/actions/pip-cache-install
       with:
-        # Equivale a %LOCALAPPDATA%\pip\Cache (actions/cache expande ~ vía os.homedir()).
-        path: '~\AppData\Local\pip\Cache'
         key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
         restore-keys: |
           pip-v2-${{ runner.os }}-py3.11-
-    - name: Entorno Python de los puentes (.venv)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
-      run: |
-        python -m venv .venv
-        .venv/Scripts/python -m pip install --disable-pip-version-check -q -r scripts/requirements.txt
-    - name: Guardar caché de pip (solo main)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: '~\AppData\Local\pip\Cache'
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+        install-command: |
+          python -m venv .venv
+          .venv/Scripts/python -m pip install --disable-pip-version-check -q -r scripts/requirements.txt
     - name: Instalar toolchain Rust fijado 1.98.1
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'e2e')
       uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1

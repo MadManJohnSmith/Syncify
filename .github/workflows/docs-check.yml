@@ -19,43 +19,7 @@ jobs:
   docs:
     name: Docs (consistencia · claims · README)
     # El camino documentado para los docs es el push directo a main
-    # (docs/agents/wiki/protocolo-pr.md). Antes no arrancaba nada; este
-    # workflow corre solo las tres puertas de scripts/tests/, no la suite
-    # Python completa ni la matriz Rust/frontend.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - id: pip-cache
-      name: Restaurar caché de pip
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/pip
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
-        restore-keys: |
-          pip-v2-${{ runner.os }}-py3.11-
-    # test_agents_claims descubre la suite con el intérprete: sin las
-    # dependencias de scripts/ pierde módulos y la cifra del AGENTS.md falla.
-    - name: Instalar dependencias de scripts/
-      run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
-    - name: Guardar caché de pip (solo main)
-      if: github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/pip
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
-    # test_agents_claims mide los objetivos de test con `cargo metadata`.
-    - uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
-    - name: Consistencia de docs y referencias
-      run: python -m unittest discover -s scripts/tests -p 'test_docs_consistency.py' -v
-    - name: Cifras de los README
-      run: python -m unittest discover -s scripts/tests -p 'test_readme_claims.py' -v
-    - name: Cifras del AGENTS.md
-      run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
-    - name: Ratchet D-06 de escrituras silenciosas
-      run: python -m unittest -v scripts/tests/test_silent_write_ratchet.py
-    - name: Verificar freeze del protocolo de audio
-      run: PYTHONPATH=tools python -m identity_audio_bench freeze --check
+    # (docs/agents/wiki/protocolo-pr.md). Delega en _docs-gate.yml para
+    # mantener paridad exacta con ci.yml (puertas de docs, los tres ratchets
+    # de calidad y freeze del protocolo de audio).
+    uses: ./.github/workflows/_docs-gate.yml

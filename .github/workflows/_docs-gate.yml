@@ -1,0 +1,94 @@
+name: Docs gate (reusable)
+
+'on':
+  workflow_call:
+    inputs:
+      checkout_repository:
+        description: Repository to check out (defaults to github.repository).
+        required: false
+        type: string
+        default: ''
+      checkout_ref:
+        description: Git ref or commit SHA to check out (defaults to github.sha).
+        required: false
+        type: string
+        default: ''
+      changed_result:
+        description: Upstream change-detection job result ('success' to proceed, anything else fails closed).
+        required: false
+        type: string
+        default: 'success'
+      should_run:
+        description: Whether the docs gate should run (false emits a green no-op).
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    name: Docs (consistencia · claims · README)
+    # Fuente única de verdad para las puertas de documentación, ratchets de
+    # calidad y freeze del protocolo de audio. Lo invocan ci.yml (con gating
+    # fail-closed y checkout del HEAD del PR) y docs-check.yml (push directo a
+    # main sin filtro de áreas).
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Fallar cerrado si la detección de cambios falló
+      if: inputs.changed_result != 'success'
+      run: |
+        echo "::error::El job 'changed' terminó con '${{ inputs.changed_result }}'; se falla cerrado para no saltar CI (docs)."
+        exit 1
+    - name: Area sin cambios
+      if: inputs.changed_result == 'success' && !inputs.should_run
+      run: 'echo "Sin cambios en docs/, codigo UI/Rust ni en los ficheros de claims: no hay nada que probar."
+
+        echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
+
+        '
+    - name: Checkout del repositorio
+      if: inputs.changed_result == 'success' && inputs.should_run
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.checkout_repository || github.repository }}
+        ref: ${{ inputs.checkout_ref || github.sha }}
+    - name: Configurar Python 3.11
+      if: inputs.changed_result == 'success' && inputs.should_run
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.11'
+    # test_agents_claims descubre la suite con el intérprete: sin las
+    # dependencias de scripts/ pierde módulos y la cifra del AGENTS.md falla.
+    - name: Instalar dependencias de scripts/ con caché pip (solo main guarda)
+      if: inputs.changed_result == 'success' && inputs.should_run
+      uses: ./.github/actions/pip-cache-install
+      with:
+        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+        restore-keys: |
+          pip-v2-${{ runner.os }}-py3.11-
+        install-command: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
+    # test_agents_claims mide los objetivos de test con `cargo metadata`.
+    - name: Instalar toolchain Rust fijado 1.98.1 (cargo metadata)
+      if: inputs.changed_result == 'success' && inputs.should_run
+      uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
+    - name: Consistencia de docs y referencias
+      if: inputs.changed_result == 'success' && inputs.should_run
+      run: python -m unittest discover -s scripts/tests -p 'test_docs_consistency.py' -v
+    - name: Cifras de los README
+      if: inputs.changed_result == 'success' && inputs.should_run
+      run: python -m unittest discover -s scripts/tests -p 'test_readme_claims.py' -v
+    - name: Cifras del AGENTS.md
+      if: inputs.changed_result == 'success' && inputs.should_run
+      run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
+    - name: Ratchets de calidad (Rust, UI y SQLx)
+      if: inputs.changed_result == 'success' && inputs.should_run
+      run: python -m unittest -v scripts/tests/test_allow_and_copy_ratchets.py scripts/tests/test_dead_code_allow_ratchet.py scripts/tests/test_silent_write_ratchet.py
+    - name: Verificar freeze del protocolo de audio
+      if: inputs.changed_result == 'success' && inputs.should_run
+      # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su
+      # .sha256 no activa el área python; el docs job debe detectar el
+      # manifiesto obsoleto en el mismo cambio que lo introduce.
+      run: PYTHONPATH=tools python -m identity_audio_bench freeze --check

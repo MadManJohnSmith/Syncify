@@ -450,24 +450,14 @@ jobs:
         # runner nuevo (Ubuntu 26.04); la verificación exacta del runtime
         # publicado llega con #242 y sus smokes sobre el Python empaquetado.
         python-version: '3.11'
-    - id: pip-cache
-      name: Restaurar caché de pip
+    - name: Instalar dependencias de bridges con caché pip (solo main guarda)
       if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: ./.github/actions/pip-cache-install
       with:
-        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
         key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
         restore-keys: |
           pip-v2-${{ runner.os }}-py3.11-
-    - name: Instalar dependencias de bridges
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python')
-      run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
-    - name: Guardar caché de pip (solo main)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'python') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.os == 'Windows' && '~\AppData\Local\pip\Cache' || '~/.cache/pip' }}
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
+        install-command: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
     # Ruff (#259): errores reales y pyupgrade (E9 + F + UP); config en
     # ruff.toml. Versión fijada: una regla nueva de una versión flotante
     # rompería main sin tocar código.
@@ -486,88 +476,12 @@ jobs:
     needs: changed
     if: ${{ !cancelled() }}
     name: Docs (consistencia · claims · README)
-    # Las tres puertas de docs viven en scripts/tests/ y no necesitan la suite
-    # Python entera. El area `docs` existe para que un PR que solo toca
-    # docs/**.md, AGENTS.md o GLOSSARY.md no pague las dos patas de Rust y la
-    # de frontend, y tambien se dispara con cambios en codigo UI/Rust
-    # (`ui/**`, `src-tauri/**`, `crates/**`, `Cargo.toml`) porque las puertas
-    # validan recuentos y rutas citadas contra esos arboles. El toolchain Rust
-    # solo hace falta para `cargo metadata` con el que test_agents_claims mide
-    # los objetivos de test. Las dependencias de scripts/ sí hacen falta: la
-    # discovery cuenta imports y sin ellas pierde casos, así que la cifra del
-    # AGENTS.md fallaría por el entorno, no por el árbol.
-    #
-    # Desde #368 este job mide el ÁRBOL DEL HEAD DEL PR, no el merge que
-    # GitHub construye con la base. Las cifras del AGENTS.md son un punto
-    # caliente compartido: si dos carriles anaden un objetivo de test cada uno,
-    # el merge tiene +2 y el segundo PR fallaba en docs aunque su rama fuera
-    # correcta. La integración se detecta una sola vez en el consolidado a
-    # main, que es la red final (con strict=true el head ya está al día con
-    # main). En push se sigue midiendo el commit empujado.
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-    - name: Fallar cerrado si la detección de cambios falló
-      if: needs.changed.result != 'success'
-      run: |
-        echo "::error::El job 'changed' terminó con '${{ needs.changed.result }}'; se falla cerrado para no saltar CI (docs)."
-        exit 1
-    - name: Area sin cambios
-      if: needs.changed.result == 'success' && !contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: 'echo "Sin cambios en docs/, codigo UI/Rust ni en los ficheros de claims: no hay nada que probar."
-
-        echo "El job aparece en verde para no bloquear el merge, pero no ejecuto nada."
-
-        '
-    - name: Checkout del repositorio
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        # El HEAD del PR, no el merge con la base (#368). En push,
-        # `github.event.pull_request` no existe y se mide el commit empujado.
-        repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-        ref: ${{ github.event.pull_request.head.sha || github.sha }}
-    - name: Configurar Python 3.11
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      with:
-        python-version: '3.11'
-    - id: pip-cache
-      name: Restaurar caché de pip
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/pip
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
-        restore-keys: |
-          pip-v2-${{ runner.os }}-py3.11-
-    - name: Instalar dependencias de scripts/ (la discovery cuenta imports)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: python -m pip install --disable-pip-version-check -r scripts/requirements.txt
-    - name: Guardar caché de pip (solo main)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs') && github.ref == 'refs/heads/main' && steps.pip-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ~/.cache/pip
-        key: pip-v2-${{ runner.os }}-py3.11-${{ hashFiles('scripts/requirements.txt') }}
-    - name: Instalar toolchain Rust fijado 1.98.1 (cargo metadata)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      uses: dtolnay/rust-toolchain@7b25afce168f9439cf99dd4cfba0408820bf4d63 # 1.98.1
-    - name: Consistencia de docs y referencias
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: python -m unittest discover -s scripts/tests -p 'test_docs_consistency.py' -v
-    - name: Cifras de los README
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: python -m unittest discover -s scripts/tests -p 'test_readme_claims.py' -v
-    - name: Cifras del AGENTS.md
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: python -m unittest discover -s scripts/tests -p 'test_agents_claims.py' -v
-    - name: Ratchets de calidad (Rust, UI y SQLx)
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      run: python -m unittest -v scripts/tests/test_allow_and_copy_ratchets.py scripts/tests/test_dead_code_allow_ratchet.py scripts/tests/test_silent_write_ratchet.py
-    - name: Verificar freeze del protocolo de audio
-      if: needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs')
-      # Un cambio solo en docs/DT-M-protocolo-audio-identidad.md o en su
-      # .sha256 no activa el área python; el docs job debe detectar el
-      # manifiesto obsoleto en el mismo cambio que lo introduce.
-      run: PYTHONPATH=tools python -m identity_audio_bench freeze --check
+    # Delegado en el workflow reutilizable _docs-gate.yml (fuente única de
+    # verdad junto con docs-check.yml). Desde #368 mide el ÁRBOL DEL HEAD DEL PR,
+    # no el merge con la base; en push mide el commit empujado.
+    uses: ./.github/workflows/_docs-gate.yml
+    with:
+      checkout_repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+      checkout_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      changed_result: ${{ needs.changed.result }}
+      should_run: ${{ needs.changed.result == 'success' && contains(fromJSON(needs.changed.outputs.areas || '[]'), 'docs') }}
