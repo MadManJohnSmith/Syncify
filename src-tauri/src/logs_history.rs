@@ -683,6 +683,9 @@ pub async fn read_log_history(
     // Sin límite explícito se usa la página por defecto (read_history_blocking
     // re-acota a 1..=MAX_HISTORY_PAGE_LIMIT).
     tauri::async_runtime::spawn_blocking(move || {
+        crate::services::logging::flush_global_file_writer(
+            crate::services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+        );
         read_history_blocking(
             log_dir,
             filters,
@@ -1022,6 +1025,9 @@ pub async fn export_log_range(
     )?;
 
     tauri::async_runtime::spawn_blocking(move || {
+        crate::services::logging::flush_global_file_writer(
+            crate::services::logging::DEFAULT_FILE_LOG_FLUSH_TIMEOUT,
+        );
         export_history_blocking(log_dir, filters, safe_dest)
     })
     .await
