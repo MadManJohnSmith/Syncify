@@ -4,21 +4,12 @@
       <div>
         <div class="flex items-center gap-2">
           <label :for="sliderId" class="text-ink font-medium block">{{ label }}</label>
-          <span
+          <InfoTooltip
             v-if="tooltip"
-            class="relative group/slider-tip inline-flex items-center"
-          >
-            <span
-              class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 group-hover/slider-tip:bg-accent-soft group-hover/slider-tip:text-accent-ink text-[10px] font-bold cursor-help transition-colors"
-            >?</span>
-            <span
-              :id="tooltipId"
-              role="tooltip"
-              class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/slider-tip:block z-40 w-64 p-2 text-xs font-normal normal-case text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none"
-            >
-              {{ tooltip }}
-            </span>
-          </span>
+            :id="tooltipId"
+            :text="tooltip"
+            :label="`Help: ${label}`"
+          />
         </div>
         <span v-if="subtitle" :id="subtitleId" class="text-ink-2 scale-90 origin-top-left block">{{ subtitle }}</span>
       </div>
@@ -41,6 +32,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import { InfoTooltip } from '@/components/ui'
 import { nextTooltipId } from '@/components/settings/tooltipId'
 import { nextFormId } from '@/utils/formId'
 import { formatScaleValuetext } from '@/utils/sliderValuetext'

@@ -208,7 +208,7 @@ describe('Slider aria-valuetext and adjacent button aria-pressed accessibility',
     const wrapper = mount(SettingsProcessing, { attachTo: document.body })
     await flushPromises()
 
-    const rgSlider = wrapper.get('input[aria-describedby="rg-lufs-tip"]')
+    const rgSlider = wrapper.get('input[aria-describedby^="rg-lufs-tip"]')
     expect(rgSlider.attributes('aria-valuetext')).toBe('-14.0 LUFS')
 
     const pgSlider = wrapper.get('[data-testid="playback-gain-target-slider"]')

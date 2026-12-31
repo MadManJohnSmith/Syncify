@@ -199,18 +199,16 @@
       <div class="max-w-md">
         <div class="flex items-center gap-2 mb-2">
           <label :for="separatorSelectId" class="block text-sm font-medium text-ink">Multi-value separator</label>
-          <span
-            class="relative group/sep-tip inline-flex items-center"
-          >
-            <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
-            <span id="multi-value-separator-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/sep-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
-              Separates the values of a field that holds several (genres, labels, composers and other credits) in M4A and MP3 files. FLAC stores each value as its own field.
-            </span>
-          </span>
+          <InfoTooltip
+            :id="separatorTipId"
+            label="Help: Multi-value separator"
+            width-class="w-56"
+            text="Separates the values of a field that holds several (genres, labels, composers and other credits) in M4A and MP3 files. FLAC stores each value as its own field."
+          />
         </div>
         <select
           :id="separatorSelectId"
-          aria-describedby="multi-value-separator-tip"
+          :aria-describedby="separatorTipId"
           v-model="metadataSettings.settings.multi_value_separator"
           @change="metadataSettings.saveSettings()"
           class="w-full px-3 py-2 bg-surface border border-line rounded-lg text-ink text-sm focus-visible:focus-ring focus:border-accent"
@@ -704,10 +702,13 @@ import { useTempoAnalysis } from '@/composables/useTempoAnalysis'
 import type { EnrichmentMode, TrackEnrichmentStatus } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import AnalyzeBpmOnDownloadToggle from '@/components/settings/AnalyzeBpmOnDownloadToggle.vue'
+import { nextTooltipId } from '@/components/settings/tooltipId'
+import { InfoTooltip } from '@/components/ui'
 import SliderInput from './SliderInput.vue'
 import { nextFormId } from '@/utils/formId'
 
 const separatorSelectId = nextFormId('settings-metadata-separator')
+const separatorTipId = nextTooltipId('multi-value-separator-tip')
 const router = useRouter()
 
 function openScrobblingSettings() {

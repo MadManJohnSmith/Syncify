@@ -125,18 +125,16 @@
           <div>
             <div class="flex items-center gap-2 mb-1">
               <label :for="`${formId}-rg-mode`" class="block text-xs font-medium text-ink-2">ReplayGain mode</label>
-              <span
-                class="relative group/rg-tip inline-flex items-center"
-              >
-                <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
-                <span id="rg-mode-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/rg-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
-                  Off: no normalization. Track: normalizes each track individually. Album: preserves the original dynamics of the full album. Both: writes both tags.
-                </span>
-              </span>
+              <InfoTooltip
+                :id="rgModeTipId"
+                label="Help: ReplayGain mode"
+                width-class="w-56"
+                text="Off: no normalization. Track: normalizes each track individually. Album: preserves the original dynamics of the full album. Both: writes both tags."
+              />
             </div>
             <select
               :id="`${formId}-rg-mode`"
-              aria-describedby="rg-mode-tip"
+              :aria-describedby="rgModeTipId"
               :value="audioProcessing.replay_gain_mode"
               @change="setReplayGainMode(getEventValue($event))"
               class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-xs text-ink"
@@ -152,21 +150,19 @@
             <div class="flex justify-between items-center text-xs mb-1">
               <div class="flex items-center gap-2">
                 <label :for="`${formId}-target-loudness`" class="font-medium text-ink">Target loudness</label>
-                <span
-                  class="relative group/lufs-tip inline-flex items-center"
-                >
-                  <span class="inline-flex items-center justify-center w-4 h-4 rounded-full bg-elevated text-ink-2 text-[10px] font-bold cursor-help">?</span>
-                  <span id="rg-lufs-tip" role="tooltip" class="absolute left-1/2 -translate-x-1/2 bottom-full mb-2 hidden group-hover/lufs-tip:block z-40 w-56 p-2 text-xs font-normal text-ink bg-surface border border-line rounded-lg shadow-xl pointer-events-none">
-                    ReplayGain 2.0 uses -18 LUFS, streaming services about -14 LUFS and EBU R128 -23 LUFS. Values closer to 0 are louder but reduce dynamic range.
-                  </span>
-                </span>
+                <InfoTooltip
+                  :id="rgLufsTipId"
+                  label="Help: Target loudness"
+                  width-class="w-56"
+                  text="ReplayGain 2.0 uses -18 LUFS, streaming services about -14 LUFS and EBU R128 -23 LUFS. Values closer to 0 are louder but reduce dynamic range."
+                />
               </div>
               <span class="text-accent-ink font-bold">{{ audioProcessing.target_loudness_lufs }} LUFS</span>
             </div>
             <input
               :id="`${formId}-target-loudness`"
               type="range"
-              aria-describedby="rg-lufs-tip"
+              :aria-describedby="rgLufsTipId"
               min="-23" max="-9" step="0.5"
               :value="audioProcessing.target_loudness_lufs"
               :aria-valuetext="formatLufsValuetext(audioProcessing.target_loudness_lufs)"
@@ -468,6 +464,8 @@ import {
 } from '@/utils/eqPresets'
 import type { PlayerEqBand } from '@/api/types'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
+import { nextTooltipId } from '@/components/settings/tooltipId'
+import { InfoTooltip } from '@/components/ui'
 import { crossfadeEngineLabel, usePlayerCrossfadeState } from '@/composables/playerCrossfadeState'
 import { nextFormId } from '@/utils/formId'
 import {
@@ -477,6 +475,8 @@ import {
 } from '@/utils/sliderValuetext'
 
 const formId = nextFormId('settings-processing')
+const rgModeTipId = nextTooltipId('rg-mode-tip')
+const rgLufsTipId = nextTooltipId('rg-lufs-tip')
 
 const getEventValue = (e: any) => e.target?.value || ''
 
