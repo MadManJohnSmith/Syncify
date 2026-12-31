@@ -516,11 +516,21 @@ html.render-lite .logo-container {
   :root {
     --focus-outline: 2px solid Highlight;
     --focus-outline-offset: 2px;
+    --focus-ring: none;
+    --forced-border: ButtonBorder;
+    --forced-accent: Highlight;
+    --forced-accent-text: HighlightText;
+    --forced-surface: Canvas;
+    --forced-ink: CanvasText;
   }
 
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+
+  [aria-current="page"] {
+    border-color: Highlight;
   }
 }
 

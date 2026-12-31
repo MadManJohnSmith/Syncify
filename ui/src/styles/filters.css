@@ -223,3 +223,39 @@
   .view-tab:focus-visible { outline: var(--focus-outline); outline-offset: var(--focus-outline-offset); box-shadow: var(--focus-ring); }
   .view-tab__count { font-variant-numeric: tabular-nums; color: var(--text-2); }
 }
+
+@media (forced-colors: active) {
+  .filter-pill,
+  .filter-chip {
+    border-color: ButtonBorder;
+  }
+
+  .filter-pill.is-on,
+  .filter-pill[aria-pressed="true"],
+  .filter-pill[aria-selected="true"],
+  .filter-chip[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+
+  select.filter-field {
+    appearance: auto;
+    background-image: none;
+    padding-right: var(--space-2-5);
+  }
+
+  .view-tab[aria-current="page"],
+  .view-tab[aria-selected="true"] {
+    border-color: Highlight;
+  }
+
+  .view-tab[aria-current="page"]::before,
+  .view-tab[aria-selected="true"]::before {
+    forced-color-adjust: none;
+    background: Highlight;
+    border: 1px solid Highlight;
+  }
+}

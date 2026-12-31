@@ -296,16 +296,13 @@
                 </span>
                 <span class="col-progress flex min-w-0 items-center gap-2">
                   <template v-if="row.status === 'downloading'">
-                    <span
-                      class="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-highest"
-                      role="progressbar"
-                      :aria-label="`Download progress for ${row.title}`"
-                      aria-valuemin="0"
-                      aria-valuemax="100"
-                      :aria-valuenow="row.percent !== null ? Math.round(row.percent) : undefined"
-                    >
-                      <span v-if="row.percent !== null" class="block h-full rounded-full bg-accent" :style="{ width: Math.min(100, Math.max(0, row.percent)) + '%' }"></span>
-                      <span v-else class="indeterminate block h-full" data-testid="progress-indeterminate"></span>
+                    <span class="w-24 shrink-0">
+                      <ProgressBar
+                        :value="row.percent ?? 0"
+                        :indeterminate="row.percent === null"
+                        :label="`Download progress for ${row.title}`"
+                        :fill-testid="row.percent === null ? 'progress-indeterminate' : undefined"
+                      />
                     </span>
                     <span class="w-10 shrink-0 text-right font-mono tabular-nums">{{ row.percent !== null ? `${Math.round(row.percent)}%` : '-- %' }}</span>
                   </template>
@@ -436,6 +433,7 @@ import DownloadsEmptyState from '@/components/DownloadsEmptyState.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
 import SectionHeading from '@/components/ui/SectionHeading.vue'
 import AppBadge from '@/components/ui/AppBadge.vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import FilterBar, { type FilterOption } from '@/components/ui/FilterBar.vue'
 import ReorderControls from '@/components/ui/ReorderControls.vue'
 import AppIcon from '@/components/ui/AppIcon.vue'
@@ -2569,11 +2567,6 @@ onUnmounted(() => {
 .queue-row:hover .row-hover,
 .queue-row:focus-within .row-hover {
   visibility: visible;
-}
-
-/* Sin Content-Length no hay porcentaje: rayas fijas, sin animación (#770). */
-.indeterminate {
-  background: repeating-linear-gradient(135deg, rgba(128, 128, 128, 0.7) 0 4px, transparent 4px 8px);
 }
 
 .more-item {

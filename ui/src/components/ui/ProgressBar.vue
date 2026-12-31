@@ -147,4 +147,17 @@ const clampedValue = computed(() => Math.round(clampedRawValue.value))
     animation: none;
   }
 }
+
+@media (forced-colors: active) {
+  .progress-track {
+    border: 1px solid ButtonBorder;
+    background: Canvas;
+  }
+
+  .progress-fill,
+  .progress-fill.is-indeterminate {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
 </style>
