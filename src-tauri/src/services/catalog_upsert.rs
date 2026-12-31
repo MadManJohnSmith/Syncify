@@ -3,6 +3,8 @@
 
 use sqlx::SqlitePool;
 
+use crate::services::apple_music::{AppleMusicAlbumAttributes, AppleMusicTrackAttributes};
+use crate::services::deezer::DeezerTrack;
 use crate::services::qobuz::{QobuzAlbum, QobuzTrack};
 use crate::services::spotify::{SpotifyAlbum, SpotifyTrack};
 
@@ -954,4 +956,61 @@ pub async fn get_or_create_qobuz_track(
     .fetch_one(db)
     .await
     .map_err(|e| format!("Track insert failed: {}", e))
+}
+
+/// Album upsert that also carries the Apple album identity: the UPC is the
+/// cross-service album key, and `release_date`/`total_tracks` come straight
+/// from the library album attributes.
+pub async fn get_or_create_apple_music_album_from_attrs(
+    db: &SqlitePool,
+    title: &str,
+    primary_artist_id: i64,
+    attrs: &AppleMusicAlbumAttributes,
+) -> Result<i64, String> {
+    get_or_create_album_by_upc_or_title(
+        db,
+        title,
+        primary_artist_id,
+        attrs.upc.as_deref(),
+        attrs.release_date.as_deref(),
+        attrs.track_count,
+    )
+    .await
+}
+
+/// Looks up or inserts an Apple Music track via ISRC using sanitized title metadata.
+pub async fn get_or_create_apple_music_track(
+    db: &SqlitePool,
+    attrs: &AppleMusicTrackAttributes,
+    album_id: Option<i64>,
+) -> Result<i64, String> {
+    let clean_track_title = syncify_core_domain::metadata::sanitize_track_title(&attrs.name);
+    get_or_create_basic_track_by_isrc(
+        db,
+        &clean_track_title,
+        album_id,
+        attrs.duration_in_millis,
+        attrs.isrc.as_deref(),
+        None,
+    )
+    .await
+}
+
+/// Looks up or inserts a Deezer track via canonical/raw ISRC.
+pub async fn get_or_create_deezer_track(
+    db: &SqlitePool,
+    track: &DeezerTrack,
+    album_id: Option<i64>,
+) -> Result<i64, String> {
+    let isrc = crate::services::library_values::canonical_isrc(track.isrc.as_deref());
+    let duration_ms: i64 = track.duration.parse::<i64>().unwrap_or(0) * 1000;
+    get_or_create_basic_track_by_isrc(
+        db,
+        &track.title,
+        album_id,
+        Some(duration_ms),
+        isrc.as_deref(),
+        track.isrc.as_deref(),
+    )
+    .await
 }

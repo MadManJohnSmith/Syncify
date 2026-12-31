@@ -589,7 +589,7 @@ impl AppleMusicClient {
         let mut imported = 0;
         let mut skipped = 0;
 
-        let service_id = self.get_service_id(db, "apple_music").await?;
+        let service_id = crate::services::catalog_upsert::get_service_id(db, "apple_music").await?;
 
         loop {
             let page = self.get_library_songs(offset, limit).await?;
@@ -606,17 +606,33 @@ impl AppleMusicClient {
                 };
 
                 // Get or create artist
-                let artist_id = self.get_or_create_artist(db, &attrs.artist_name).await?;
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &attrs.artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+                )
+                .await?;
 
                 // Get or create album (if present)
                 let album_id = if let Some(ref album_name) = attrs.album_name {
-                    Some(self.get_or_create_album(db, album_name, artist_id).await?)
+                    Some(
+                        crate::services::catalog_upsert::get_or_create_album_by_title(
+                            db,
+                            album_name,
+                            artist_id,
+                            "get_or_create_album",
+                        )
+                        .await?,
+                    )
                 } else {
                     None
                 };
 
                 // Get or create track using ISRC-first matching
-                let track_id = self.get_or_create_track(db, attrs, album_id).await?;
+                let track_id = crate::services::catalog_upsert::get_or_create_apple_music_track(
+                    db, attrs, album_id,
+                )
+                .await?;
                 // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
                 // se le liga y no queda vacía (reglas #44 para el disco original).
                 if let Some(album_db_id) = album_id {
@@ -753,7 +769,7 @@ impl AppleMusicClient {
         let mut skipped = 0;
         let mut entities = 0;
         let mut reported_total = None;
-        let service_id = self.get_service_id(db, "apple_music").await?;
+        let service_id = crate::services::catalog_upsert::get_service_id(db, "apple_music").await?;
 
         loop {
             let page = self.get_library_albums(offset, limit).await?;
@@ -771,9 +787,19 @@ impl AppleMusicClient {
                     None => continue,
                 };
                 entities += 1;
-                let artist_id = self.get_or_create_artist(db, &attrs.artist_name).await?;
-                let album_id = self
-                    .get_or_create_album_from_attrs(db, &attrs.name, artist_id, attrs)
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &attrs.artist_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+                )
+                .await?;
+                let album_id =
+                    crate::services::catalog_upsert::get_or_create_apple_music_album_from_attrs(
+                        db,
+                        &attrs.name,
+                        artist_id,
+                        attrs,
+                    )
                     .await?;
 
                 let tracks = match Self::complete_relationship_tracks(
@@ -791,8 +817,12 @@ impl AppleMusicClient {
                         Some(a) => a,
                         None => continue,
                     };
-                    let track_id = self
-                        .get_or_create_track(db, track_attrs, Some(album_id))
+                    let track_id =
+                        crate::services::catalog_upsert::get_or_create_apple_music_track(
+                            db,
+                            track_attrs,
+                            Some(album_id),
+                        )
                         .await?;
                     let _ = crate::db::write_or_log("import_albums", sqlx::query(
                         "INSERT OR IGNORE INTO track_artists (track_id, artist_id, role) VALUES (?, ?, 'primary')"
@@ -948,7 +978,7 @@ impl AppleMusicClient {
         let mut reported_total = None;
         let mut skipped = 0;
         let mut entities = 0;
-        let service_id = self.get_service_id(db, "apple_music").await?;
+        let service_id = crate::services::catalog_upsert::get_service_id(db, "apple_music").await?;
 
         loop {
             let page = self.get_library_playlists(offset, limit).await?;
@@ -1057,16 +1087,33 @@ impl AppleMusicClient {
                         Some(a) => a,
                         None => continue,
                     };
-                    let artist_id = self
-                        .get_or_create_artist(db, &track_attrs.artist_name)
-                        .await?;
+                    let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                        db,
+                        &track_attrs.artist_name,
+                        crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
+                    )
+                    .await?;
                     let album_id = if let Some(ref alb) = track_attrs.album_name {
-                        Some(self.get_or_create_album(db, alb, artist_id).await?)
+                        Some(
+                            crate::services::catalog_upsert::get_or_create_album_by_title(
+                                db,
+                                alb,
+                                artist_id,
+                                "get_or_create_album",
+                            )
+                            .await?,
+                        )
                     } else {
                         None
                     };
 
-                    let track_id = self.get_or_create_track(db, track_attrs, album_id).await?;
+                    let track_id =
+                        crate::services::catalog_upsert::get_or_create_apple_music_track(
+                            db,
+                            track_attrs,
+                            album_id,
+                        )
+                        .await?;
 
                     // Beta #42/#43: si la pista ya estaba en otro álbum, la edición que llegó
 
@@ -1502,74 +1549,6 @@ impl AppleMusicClient {
             artist,
             |r| (&r.title, &r.artist),
         ))
-    }
-
-    // Helper methods for database operations
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
-    }
-
-    pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist(
-            db,
-            name,
-            crate::services::catalog_upsert::ArtistUpsertOptions::APPLE_MUSIC,
-        )
-        .await
-    }
-
-    pub async fn get_or_create_album(
-        &self,
-        db: &SqlitePool,
-        title: &str,
-        primary_artist_id: i64,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_album_by_title(
-            db,
-            title,
-            primary_artist_id,
-            "get_or_create_album",
-        )
-        .await
-    }
-
-    /// Album upsert that also carries the Apple album identity: the UPC is the
-    /// cross-service album key, and `release_date`/`total_tracks` come straight
-    /// from the library album attributes.
-    pub async fn get_or_create_album_from_attrs(
-        &self,
-        db: &SqlitePool,
-        title: &str,
-        primary_artist_id: i64,
-        attrs: &AppleMusicAlbumAttributes,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_album_by_upc_or_title(
-            db,
-            title,
-            primary_artist_id,
-            attrs.upc.as_deref(),
-            attrs.release_date.as_deref(),
-            attrs.track_count,
-        )
-        .await
-    }
-
-    pub async fn get_or_create_track(
-        &self,
-        db: &SqlitePool,
-        attrs: &AppleMusicTrackAttributes,
-        album_id: Option<i64>,
-    ) -> Result<i64, String> {
-        let clean_track_title = syncify_core_domain::metadata::sanitize_track_title(&attrs.name);
-        crate::services::catalog_upsert::get_or_create_basic_track_by_isrc(
-            db,
-            &clean_track_title,
-            album_id,
-            attrs.duration_in_millis,
-            attrs.isrc.as_deref(),
-            None,
-        )
-        .await
     }
 }
 

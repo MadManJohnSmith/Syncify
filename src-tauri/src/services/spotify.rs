@@ -1539,20 +1539,36 @@ impl SpotifyClient {
                     continue;
                 }
 
-                let artist_id = self.get_or_create_artist(db, &artist.name).await?;
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &artist.name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                )
+                .await?;
                 let role = if index == 0 { "primary" } else { "featured" };
                 artist_ids.push((artist_id, role));
             }
 
             // Fallback for no artists
             if artist_ids.is_empty() {
-                let artist_id = self.get_or_create_artist(db, "Unknown Artist").await?;
+                let artist_id = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    "Unknown Artist",
+                    crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                )
+                .await?;
                 artist_ids.push((artist_id, "primary"));
             }
 
             // F4.3: Detect featured artists in track title and link with role = 'featured'
             for feat_name in syncify_core_domain::metadata::extract_featured_artists(&track.name) {
-                if let Ok(feat_artist_id) = self.get_or_create_artist(db, &feat_name).await {
+                if let Ok(feat_artist_id) = crate::services::catalog_upsert::get_or_create_artist(
+                    db,
+                    &feat_name,
+                    crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
+                )
+                .await
+                {
                     if !artist_ids.iter().any(|(aid, _)| *aid == feat_artist_id) {
                         artist_ids.push((feat_artist_id, "featured"));
                     }
@@ -1569,14 +1585,18 @@ impl SpotifyClient {
             };
 
             // Get or create album
-            let album_id = self
-                .get_or_create_album(db, album, primary_artist_id)
-                .await?;
+            let album_id =
+                crate::services::catalog_upsert::upsert_spotify_album(db, album, primary_artist_id)
+                    .await?;
 
             // Get or create track (by ISRC if available)
-            let track_id = self
-                .get_or_create_track(db, track, isrc.as_deref(), Some(album_id))
-                .await?;
+            let track_id = crate::services::catalog_upsert::get_or_create_spotify_track(
+                db,
+                track,
+                isrc.as_deref(),
+                Some(album_id),
+            )
+            .await?;
             // Beta #42/#43 y reglas #44: la pista se queda en su disco o pasa al
             // original; la edición que llegó se liga y no queda vacía.
             let incoming_is_original = album
@@ -1635,7 +1655,8 @@ impl SpotifyClient {
             // Note: If track already exists in library, we don't count it as imported (or skipped), just ignored
 
             // Add track source
-            let spotify_service_id = self.get_service_id(db, "spotify").await?;
+            let spotify_service_id =
+                crate::services::catalog_upsert::get_service_id(db, "spotify").await?;
             let _ = crate::db::write_or_log("process_spotify_import_batch", sqlx::query(
                 "INSERT OR REPLACE INTO track_sources (track_id, service_id, service_track_id, available) VALUES (?, ?, ?, 1)"
             )
@@ -1648,39 +1669,6 @@ impl SpotifyClient {
         }
 
         Ok(ImportResult { imported, skipped })
-    }
-
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
-    }
-
-    pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist(
-            db,
-            name,
-            crate::services::catalog_upsert::ArtistUpsertOptions::SPOTIFY,
-        )
-        .await
-    }
-
-    pub async fn get_or_create_album(
-        &self,
-        db: &SqlitePool,
-        album: &SpotifyAlbum,
-        primary_artist_id: i64,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::upsert_spotify_album(db, album, primary_artist_id).await
-    }
-
-    pub async fn get_or_create_track(
-        &self,
-        db: &SqlitePool,
-        track: &SpotifyTrack,
-        isrc: Option<&str>,
-        album_id: Option<i64>,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_spotify_track(db, track, isrc, album_id)
-            .await
     }
 
     /// Fetch multiple albums in a single request (max 20)

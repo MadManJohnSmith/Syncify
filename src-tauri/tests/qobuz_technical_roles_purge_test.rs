@@ -476,14 +476,14 @@ async fn test_recurrence_prevention_triggers_reject_technical_role_artists() {
 async fn test_qobuz_service_get_or_create_artist_gate() {
     let pool = syncify_tauri_lib::db::test_migrated_memory_pool().await;
 
-    let qobuz_client =
-        syncify_tauri_lib::services::QobuzClient::new("test".to_string(), "test".to_string());
-
     // Calling get_or_create_artist with "Guitar - Juan Perez" should sanitize to "Juan Perez"
-    let artist_id = qobuz_client
-        .get_or_create_artist(&pool, "Guitar - Juan Perez")
-        .await
-        .expect("get_or_create_artist must succeed by sanitizing technical role prefix");
+    let artist_id = syncify_tauri_lib::services::catalog_upsert::get_or_create_artist(
+        &pool,
+        "Guitar - Juan Perez",
+        syncify_tauri_lib::services::catalog_upsert::ArtistUpsertOptions::QOBUZ,
+    )
+    .await
+    .expect("get_or_create_artist must succeed by sanitizing technical role prefix");
 
     assert!(artist_id > 0);
 

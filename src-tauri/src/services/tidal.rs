@@ -1460,7 +1460,7 @@ impl TidalClient {
         account_id: i64,
         window: Option<&tauri::Window>,
     ) -> Result<super::ImportResult, String> {
-        let tidal_service_id = self.get_service_id(db, "tidal").await?;
+        let tidal_service_id = crate::services::catalog_upsert::get_service_id(db, "tidal").await?;
 
         // First, get total count for progress
         let first_page = self.get_favorites(0, 1).await?;
@@ -2020,14 +2020,21 @@ impl TidalClient {
                 // Fix 1: Robust deduplication by tidal_id (auth identifier)
                 let res = match artist.id {
                     Some(artist_id) => {
-                        self.get_or_create_artist_by_tidal_id(
+                        crate::services::catalog_upsert::get_or_create_artist_by_tidal_id(
                             db,
                             &artist.name,
                             &artist_id.to_string(),
                         )
                         .await
                     }
-                    None => self.get_or_create_artist(db, &artist.name).await,
+                    None => {
+                        crate::services::catalog_upsert::get_or_create_artist(
+                            db,
+                            &artist.name,
+                            crate::services::catalog_upsert::ArtistUpsertOptions::TIDAL,
+                        )
+                        .await
+                    }
                 };
 
                 match res {
@@ -2087,7 +2094,7 @@ impl TidalClient {
         let limit = 50;
         let mut playlists_processed = 0;
 
-        let tidal_service_id = self.get_service_id(db, "tidal").await?;
+        let tidal_service_id = crate::services::catalog_upsert::get_service_id(db, "tidal").await?;
 
         if let Some(w) = window {
             crate::commands::emit_import_progress(
@@ -2495,7 +2502,7 @@ impl TidalClient {
         max_tracks: Option<usize>,
     ) -> Result<TidalSinglePlaylistImportReport, String> {
         let max_t = max_tracks.unwrap_or(50);
-        let tidal_service_id = self.get_service_id(db, "tidal").await?;
+        let tidal_service_id = crate::services::catalog_upsert::get_service_id(db, "tidal").await?;
 
         // 1. Fetch playlist items from Tidal API
         let tracks_page = self
@@ -2900,28 +2907,6 @@ impl TidalClient {
             Some("HIGH") => (Some(16), Some(44100)),
             _ => (None, None),
         }
-    }
-
-    pub async fn get_or_create_artist_by_tidal_id(
-        &self,
-        db: &SqlitePool,
-        name: &str,
-        tidal_id: &str,
-    ) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist_by_tidal_id(db, name, tidal_id).await
-    }
-
-    pub async fn get_service_id(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_service_id(db, name).await
-    }
-
-    pub async fn get_or_create_artist(&self, db: &SqlitePool, name: &str) -> Result<i64, String> {
-        crate::services::catalog_upsert::get_or_create_artist(
-            db,
-            name,
-            crate::services::catalog_upsert::ArtistUpsertOptions::TIDAL,
-        )
-        .await
     }
 
     /// Search for tracks by query string
