@@ -9,6 +9,7 @@ import { ESLint } from 'eslint'
 // in `ui/eslint.config.js` once its floor reaches 0.
 export const RULE_WARNING_FLOORS = Object.freeze({
   '@typescript-eslint/no-explicit-any': 375,
+  'syncify/no-pixel-font-size': 560,
 })
 
 export const UNKNOWN_RULE_ID = '<unknown>'

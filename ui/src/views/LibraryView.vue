@@ -1141,8 +1141,8 @@
               <div
                 v-for="(gridRow, gridRowIndex) in visibleGridRows"
                 :key="gridRowIndex"
-                class="grid-row flex gap-5 px-1"
-                :style="{ height: (gridTileSize + GRID_INFO_PX) + 'px', marginBottom: GRID_GAP_PX + 'px' }"
+                class="grid-row flex gap-5 px-1 items-stretch"
+                :style="{ minHeight: (gridTileSize + gridInfoHeight) + 'px', marginBottom: GRID_GAP_PX + 'px' }"
               >
                 <div
                   v-for="album in gridRow"
@@ -1150,17 +1150,17 @@
                   @click="handleAlbumClick(album.albumId || album.id)"
                   @contextmenu.prevent="openGridAlbumMenu($event, album)"
                   :class="[
-                    'grid-tile relative group bg-elevated border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
+                    'grid-tile relative group flex flex-col bg-elevated border border-line rounded-[12px] overflow-hidden hover:border-line-strong transition-colors cursor-pointer shrink-0',
                     album.isSelected ? 'ring-2 ring-accent' : ''
                   ]"
-                  :style="{ width: gridTileSize + 'px', height: (gridTileSize + GRID_INFO_PX) + 'px' }"
+                  :style="{ width: gridTileSize + 'px', minHeight: (gridTileSize + gridInfoHeight) + 'px' }"
                 >
                   <StretchedButton
                     :label="`Open album ${album.title} by ${album.artist}`"
                     rounded-class="rounded-[12px]"
                   />
                   <!-- Image Area -->
-                  <div class="tile-image relative overflow-hidden bg-surface" :style="{ height: gridTileSize + 'px' }">
+                  <div class="tile-image relative shrink-0 overflow-hidden bg-surface" :style="{ height: gridTileSize + 'px' }">
                     <img v-if="album.coverUrl" :src="album.coverUrl" :alt="album.title" class="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" loading="lazy" />
                     <div v-else :class="['absolute inset-0 w-full h-full', album.artGradient]"></div>
 
@@ -1195,11 +1195,13 @@
                     </div>
                   </div>
 
-                  <!-- Info Area: altura fija para que la ventana virtual sea exacta -->
-                  <div class="tile-info p-3 space-y-1 overflow-hidden" :style="{ height: GRID_INFO_PX + 'px' }">
-                    <SectionHeading class="text-sm font-semibold text-ink line-clamp-2 leading-tight">{{ album.title }}</SectionHeading>
-                    <p class="text-xs text-ink-2 truncate">{{ album.artist }}</p>
-                    <div class="flex items-center justify-between gap-2 pt-1">
+                  <!-- Info Area: altura reactiva al tamaño de texto y espaciado (SCR34) -->
+                  <div class="tile-info p-3 space-y-1 flex flex-col justify-between" :style="{ minHeight: scaledGridInfoBasePx + 'px' }">
+                    <div class="space-y-1 min-w-0">
+                      <SectionHeading class="text-sm font-semibold text-ink leading-snug break-words">{{ album.title }}</SectionHeading>
+                      <p class="text-xs text-ink-2 break-words">{{ album.artist }}</p>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                       <div class="flex items-center gap-1 min-w-0">
                         <span v-for="service in album.services.slice(0, 3)" :key="service" role="img" :aria-label="formatServiceName(service)" class="min-w-4 h-4 px-0.5 rounded-full flex items-center justify-center text-[8px] font-semibold bg-surface border border-line text-ink-2">
                           <ServiceLogo v-if="hasServiceLogo(service)" :service="service" size="xs" />
@@ -4182,28 +4184,47 @@ const {
 
 // Grid virtualizado: las columnas responden a los breakpoints del diseño
 // (mismos que el grid de Tailwind) y el alto de fila se deriva del ancho de
-// baldosa, para que la ventana visible no dependa de un `aspect-square`
-// calculado por el navegador.
+// baldosa más la altura reactiva del bloque de información (SCR34: escala con
+// el tamaño de fuente raíz y la altura real medida de `.tile-info`).
 const GRID_GAP_PX = 20
-const GRID_INFO_PX = 92
+const BASE_ROOT_FONT_PX = 16
+const GRID_INFO_BASE_PX = 92
 const GRID_HORIZONTAL_PADDING_PX = 72
 const GRID_OVERSCAN = 3
 
 const gridColumns = ref(2)
 const gridAvailableWidth = ref(1024)
+const rootFontSizePx = ref(BASE_ROOT_FONT_PX)
+const measuredGridInfoPx = ref(0)
+
+function readRootFontSizePx(): number {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || !document.documentElement) {
+    return BASE_ROOT_FONT_PX
+  }
+  const parsed = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : BASE_ROOT_FONT_PX
+}
 
 function updateGridMetrics() {
   const width = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024
   gridAvailableWidth.value = width
   gridColumns.value = width >= 1536 ? 6 : width >= 1024 ? 5 : width >= 768 ? 4 : width >= 640 ? 3 : 2
+  rootFontSizePx.value = readRootFontSizePx()
 }
 updateGridMetrics()
+
+const scaledGridInfoBasePx = computed(() =>
+  Math.ceil((GRID_INFO_BASE_PX / BASE_ROOT_FONT_PX) * rootFontSizePx.value)
+)
+const gridInfoHeight = computed(() =>
+  Math.max(scaledGridInfoBasePx.value, measuredGridInfoPx.value)
+)
 
 const gridTileSize = computed(() => Math.max(
   120,
   Math.floor((gridAvailableWidth.value - GRID_HORIZONTAL_PADDING_PX - GRID_GAP_PX * (gridColumns.value - 1)) / gridColumns.value)
 ))
-const gridRowHeight = computed(() => gridTileSize.value + GRID_INFO_PX + GRID_GAP_PX)
+const gridRowHeight = computed(() => gridTileSize.value + gridInfoHeight.value + GRID_GAP_PX)
 
 const gridRows = computed<Album[][]>(() => {
   const rows: Album[][] = []
@@ -4227,6 +4248,52 @@ const {
   footerHeight: () => (!hasMore.value && gridRows.value.length > 0 ? END_OF_LIST_FOOTER_PX : 0),
   scrollThrottleMs: SCROLL_THROTTLE_MS,
   onScrollMeasured: maybeLoadMore,
+})
+
+let gridInfoResizeObserver: ResizeObserver | null = null
+let rootFontMutationObserver: MutationObserver | null = null
+
+function measureGridInfoHeight() {
+  const container = gridContainerRef.value
+  if (!container) return
+  const tiles = container.querySelectorAll<HTMLElement>('.tile-info')
+  if (tiles.length === 0) return
+  let maxHeight = 0
+  for (const tile of tiles) {
+    const height = Math.ceil(Math.max(tile.offsetHeight, tile.scrollHeight))
+    if (height > maxHeight) maxHeight = height
+  }
+  if (maxHeight > 0 && maxHeight !== measuredGridInfoPx.value) {
+    measuredGridInfoPx.value = maxHeight
+  }
+}
+
+function observeGridInfoTiles() {
+  if (typeof ResizeObserver === 'undefined') return
+  gridInfoResizeObserver?.disconnect()
+  gridInfoResizeObserver = null
+  const container = gridContainerRef.value
+  if (!container) return
+  gridInfoResizeObserver = new ResizeObserver(() => {
+    rootFontSizePx.value = readRootFontSizePx()
+    measureGridInfoHeight()
+  })
+  gridInfoResizeObserver.observe(container)
+  for (const tile of container.querySelectorAll<HTMLElement>('.tile-info')) {
+    gridInfoResizeObserver.observe(tile)
+  }
+}
+
+watch([visibleGridRows, viewMode, groupBy, gridTileSize, rootFontSizePx], () => {
+  if (viewMode.value !== 'grid' || groupBy.value !== 'none') {
+    gridInfoResizeObserver?.disconnect()
+    gridInfoResizeObserver = null
+    return
+  }
+  void nextTick(() => {
+    measureGridInfoHeight()
+    observeGridInfoTiles()
+  })
 })
 
 function toggleGroupExpand(groupName: string) {
@@ -4703,6 +4770,19 @@ onMounted(async () => {
   // recalcula la ventana con el nuevo alto de fila.
   window.addEventListener('resize', updateGridMetrics)
   window.addEventListener('resize', closeContextMenu)
+  updateGridMetrics()
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    rootFontMutationObserver = new MutationObserver(() => {
+      rootFontSizePx.value = readRootFontSizePx()
+      if (viewMode.value === 'grid' && groupBy.value === 'none') {
+        void nextTick(measureGridInfoHeight)
+      }
+    })
+    rootFontMutationObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style', 'class', 'data-density'],
+    })
+  }
 
   // L03 (#100): la URL es la fuente del estado inicial (deep-linking).
   // applyUrlState asigna sin disparar watchers suprimidos; la carga única
@@ -4853,6 +4933,10 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', restoreVirtualScrollOnVisible)
   window.removeEventListener('resize', updateGridMetrics)
   window.removeEventListener('resize', closeContextMenu)
+  gridInfoResizeObserver?.disconnect()
+  gridInfoResizeObserver = null
+  rootFontMutationObserver?.disconnect()
+  rootFontMutationObserver = null
   offLibraryInvalidated()
   stopQueueStatsInterval()
   if (searchDebounceTimer) {

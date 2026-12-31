@@ -36,12 +36,12 @@
   --density-nav-pad-x: 12px;
 
   /* Type sizes that change with density (the rest are fixed, see @theme).
-     Preferred values put a 1440px window exactly on the design sizes
-     (24, 18, 14 and 14px). */
-  --type-headline: clamp(22px, 1.667vw, 28px);
-  --type-title-lg: clamp(16px, 1.25vw, 19px);
-  --type-title-md: clamp(13px, 0.972vw, 15px);
-  --type-label-sm: clamp(10px, 0.65vw, 11px);
+     Preferred values include a rem base + vw slope (WCAG F94) and put a 1440px
+     window at 16px root exactly on the design sizes (24, 18, 14 and 10px). */
+  --type-headline: clamp(1.375rem, 1.125rem + 0.417vw, 1.75rem);
+  --type-title-lg: clamp(1rem, 0.875rem + 0.278vw, 1.1875rem);
+  --type-title-md: clamp(0.8125rem, 0.75rem + 0.139vw, 0.9375rem);
+  --type-label-sm: clamp(0.625rem, 0.5rem + 0.125vw, 0.6875rem);
 
   /* Content and shell geometry (density never changes these).
      Canonical `page-content` container-query breakpoints:
@@ -168,10 +168,10 @@
   --density-header-row-gap: 4px;
   --density-nav-pad-y: 4px;
   --density-nav-pad-x: 12px;
-  --type-headline: clamp(19px, 1.3vw, 21px);
-  --type-title-lg: clamp(14px, 0.95vw, 15px);
-  --type-title-md: clamp(12px, 0.8vw, 13px);
-  --type-label-sm: 10px;
+  --type-headline: clamp(1.1875rem, 1rem + 0.2vw, 1.3125rem);
+  --type-title-lg: clamp(0.875rem, 0.75rem + 0.125vw, 0.9375rem);
+  --type-title-md: clamp(0.75rem, 0.625rem + 0.1vw, 0.8125rem);
+  --type-label-sm: 0.625rem;
 }
 
 /* Reduce motion: System follows prefers-reduced-motion unless the app sets
@@ -224,14 +224,15 @@
   --radius-3xl: 12px;
   --radius-4xl: 12px;
 
-  /* Fixed type roles. body-sm stays at 12px: it carries clickable labels,
+  /* Fixed type roles in rem with unitless line heights (WCAG 1.4.4).
+     body-sm stays at 0.75rem (12px at 16px base): it carries clickable labels,
      which never go under 12px. label-* is for metadata only. */
-  --text-body-md: clamp(13px, 0.972vw, 14px);
-  --text-body-md--line-height: 20px;
-  --text-body-sm: 12px;
-  --text-body-sm--line-height: 16px;
-  --text-label-md: 11px;
-  --text-label-md--line-height: 16px;
+  --text-body-md: clamp(0.8125rem, 0.75rem + 0.139vw, 0.875rem);
+  --text-body-md--line-height: 1.4286;
+  --text-body-sm: 0.75rem;
+  --text-body-sm--line-height: 1.3333;
+  --text-label-md: 0.6875rem;
+  --text-label-md--line-height: 1.4545;
   --text-label-md--letter-spacing: 0.04em;
   --text-label-md--font-weight: 500;
 }
@@ -249,9 +250,9 @@
   --text-title-md: var(--type-title-md);
   --text-title-md--line-height: 1.4;
   --text-title-md--font-weight: 600;
-  /* label-sm: metadata only; holds at 10px in Compact. */
+  /* label-sm: metadata only; holds at 0.625rem (10px at 16px base) in Compact. */
   --text-label-sm: var(--type-label-sm);
-  --text-label-sm--line-height: 14px;
+  --text-label-sm--line-height: 1.4;
   --text-label-sm--letter-spacing: 0.05em;
   --text-label-sm--font-weight: 500;
 }
