@@ -394,7 +394,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
     expect(updatedSpotifyCard).toBeDefined()
     expect(updatedSpotifyCard!.text()).toContain('needs reauthentication')
-    expect(updatedSpotifyCard!.text()).toContain('Reconnect Required')
+    expect(updatedSpotifyCard!.text()).toContain('Reconnect required')
     // LAST_AUTH_ERROR must NOT be echoed: the raw provider string can carry
     // credentials/cookies, so the UI shows a safe classification instead.
     expect(updatedSpotifyCard!.text()).not.toContain('RequiresAuth: Qobuz user authentication required (401)')
@@ -470,7 +470,7 @@ describe('S126A Accounts & Sync Unification Suite', () => {
     expect(task?.requiresAuth).toBe(false)
     const updatedSpotifyCard = wrapper.findAll('.service-card').find(c => c.text().includes('Spotify'))
     expect(updatedSpotifyCard!.text()).not.toContain('needs reauthentication')
-    expect(updatedSpotifyCard!.text()).not.toContain('Reconnect Required')
+    expect(updatedSpotifyCard!.text()).not.toContain('Reconnect required')
     // La tarjeta sigue siendo sincronizable.
     expect(updatedSpotifyCard!.findAll('button').some(b => b.text().includes('Sync'))).toBe(true)
   })
