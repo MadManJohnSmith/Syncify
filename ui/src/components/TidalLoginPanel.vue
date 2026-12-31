@@ -65,7 +65,7 @@
           Finish
         </button>
       </div>
-      <p v-if="redirectError" class="text-error" role="alert">{{ redirectError }}</p>
+      <p v-if="redirectError" class="text-error select-text" data-testid="tidal-login-error">{{ redirectError }}</p>
     </div>
   </div>
 </template>
@@ -77,20 +77,26 @@
  * my browser», «Copy») y el campo para pegar la dirección final con «Finish».
  * Lo usan Cuentas y Ajustes › Servicios: ambas lanzan `start_account_login`.
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { accountsApi } from '@/api/accounts'
 import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { formatActionError } from '@/composables/useActionError'
 import { copyText } from '@/utils/clipboard'
 
 const props = defineProps<{ profileKey: string }>()
 
 const toast = useToast()
+const { announceAssertive } = useLiveAnnouncer()
 const link = ref<string | null>(null)
 const redirectInput = ref('')
 const redirectError = ref<string | null>(null)
+
+watch(redirectError, (msg) => {
+  if (msg) announceAssertive(msg)
+})
 /** El backend ofrece el pegado de la dirección (sin ventana propia: de inmediato). */
 const offered = ref(false)
 

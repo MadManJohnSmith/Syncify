@@ -14,6 +14,43 @@ const assertiveMessage = ref('')
 let politeSeq = 0
 let assertiveSeq = 0
 const lastMilestoneByKey = new Map<string, number>()
+const debounceTimersByKey = new Map<string, ReturnType<typeof setTimeout>>()
+
+function cancelDebouncedAnnouncement(key?: string): void {
+  if (key !== undefined) {
+    const timer = debounceTimersByKey.get(key)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      debounceTimersByKey.delete(key)
+    }
+    return
+  }
+  for (const timer of debounceTimersByKey.values()) {
+    clearTimeout(timer)
+  }
+  debounceTimersByKey.clear()
+}
+
+/**
+ * Coalesces rapid polite status updates (such as search typing or multi-select
+ * clicks) under a caller-provided key so screen readers are not flooded.
+ */
+function announcePoliteDebounced(key: string, message: string, delayMs = 250): void {
+  cancelDebouncedAnnouncement(key)
+  const trimmed = message.trim()
+  if (!trimmed) return
+
+  if (delayMs <= 0) {
+    announcePolite(trimmed)
+    return
+  }
+
+  const timer = setTimeout(() => {
+    debounceTimersByKey.delete(key)
+    announcePolite(trimmed)
+  }, delayMs)
+  debounceTimersByKey.set(key, timer)
+}
 
 function writeRegion(target: typeof politeMessage, politeness: LivePoliteness, message: string): void {
   const trimmed = message.trim()
@@ -99,6 +136,7 @@ function clearProgressKey(key: string): void {
 export function resetLiveAnnouncer(): void {
   politeSeq++
   assertiveSeq++
+  cancelDebouncedAnnouncement()
   politeMessage.value = ''
   assertiveMessage.value = ''
   lastMilestoneByKey.clear()
@@ -110,6 +148,8 @@ export function useLiveAnnouncer() {
     assertiveMessage: readonly(assertiveMessage),
     announce,
     announcePolite,
+    announcePoliteDebounced,
+    cancelDebouncedAnnouncement,
     announceAssertive,
     announceProgress,
     clearProgressKey,

@@ -3,8 +3,9 @@
  * Shared inline banner for screen-level notices (offline state, migration
  * status, warnings, errors, or helpful context) built strictly on theme tokens.
  */
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUpdated, ref } from 'vue'
 import { useCopy } from '@/composables/useCopy'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import AppIcon from './AppIcon.vue'
 import { ICONS, type IconName } from '@/design/icons'
 
@@ -13,6 +14,8 @@ const props = withDefaults(
     tone?: 'info' | 'ok' | 'warn' | 'error' | 'accent'
     icon?: IconName
     title?: string
+    /** Announce the banner through the persistent LiveAnnouncer on mount and text changes. */
+    announce?: boolean
     dismissible?: boolean
     dismissLabel?: string
   }>(),
@@ -20,6 +23,7 @@ const props = withDefaults(
     tone: 'info',
     icon: undefined,
     title: undefined,
+    announce: true,
     dismissible: false,
     dismissLabel: 'Dismiss',
   },
@@ -35,25 +39,53 @@ const resolvedIcon = computed<IconName>(() => {
   return ICONS.status.info
 })
 
-const role = computed(() => (props.tone === 'error' ? 'alert' : 'status'))
-
 // C-53/X-30: un banner de error deja seleccionar el texto y copiarlo entero
 // (regla de errores), como los avisos.
 const bodyRef = ref<HTMLElement | null>(null)
 const { copied, copy } = useCopy()
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
+let lastAnnouncedKey = ''
+
+function readBannerText(): string {
+  const body = (bodyRef.value?.innerText ?? bodyRef.value?.textContent ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return [props.title?.trim(), body].filter(Boolean).join('. ')
+}
+
+function syncAnnouncement(): void {
+  if (!props.announce) {
+    lastAnnouncedKey = ''
+    return
+  }
+  const text = readBannerText()
+  if (!text) return
+  const key = `${props.tone}:${text}`
+  if (key === lastAnnouncedKey) return
+  lastAnnouncedKey = key
+  if (props.tone === 'error') {
+    announceAssertive(text)
+  } else {
+    announcePolite(text)
+  }
+}
+
+onMounted(syncAnnouncement)
+onUpdated(syncAnnouncement)
+
 function copyFullMessage() {
-  const body = bodyRef.value?.innerText?.trim() ?? ''
+  const body = (bodyRef.value?.innerText ?? bodyRef.value?.textContent ?? '').trim()
   void copy([props.title, body].filter(Boolean).join('\n'))
 }
 </script>
 
 <template>
-  <div class="shell-banner" :class="`is-${tone}`" :role="role">
+  <div class="shell-banner" :class="`is-${tone}`">
     <span class="shell-banner__icon" aria-hidden="true">
       <AppIcon :name="resolvedIcon" size="md" />
     </span>
     <div class="shell-banner__content">
-      <p v-if="title" class="shell-banner__title">{{ title }}</p>
+      <p v-if="title" class="shell-banner__title" :class="{ 'select-text': tone === 'error' }">{{ title }}</p>
       <div ref="bodyRef" class="shell-banner__body" :class="{ 'select-text': tone === 'error' }">
         <slot />
       </div>

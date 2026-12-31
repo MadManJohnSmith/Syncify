@@ -266,6 +266,7 @@ import { searchTracks } from '@/api/library'
 import { getServiceStatuses } from '@/api/accounts'
 import { clearQueue, retryAllFailed } from '@/api/queue'
 import { useToast } from '@/composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import type { LibraryTrack } from '@/api/types'
 import { escapeRegex } from '@/utils/sanitize'
 import { foldText } from '@/utils/searchText'
@@ -297,6 +298,7 @@ const emit = defineEmits<{
 
 const router = useRouter()
 const toast = useToast()
+const { announcePoliteDebounced, announceAssertive, cancelDebouncedAnnouncement } = useLiveAnnouncer()
 const player = usePlayer()
 const commandRunner = usePaletteCommandRunner()
 
@@ -386,6 +388,7 @@ async function performSearch(searchQuery: string, searchId = ++latestSearchId) {
     if (searchId === latestSearchId) {
       console.error('Search failed:', error)
       setTracks([], searchQuery)
+      announceAssertive('Search failed')
     }
   } finally {
     if (searchId === latestSearchId) isSearching.value = false
@@ -830,8 +833,29 @@ watch(isOpen, (newVal) => {
     })
   } else {
     query.value = ''
+    cancelDebouncedAnnouncement('command-palette-search')
   }
 })
+
+watch(
+  [isOpen, query, isSearching, totalResults, hasResults],
+  ([openNow, currentQuery, searching, count, hasAny]) => {
+    if (!openNow || !currentQuery.trim() || searching) {
+      if (!openNow || !currentQuery.trim()) {
+        cancelDebouncedAnnouncement('command-palette-search')
+      }
+      return
+    }
+    if (!hasAny) {
+      announcePoliteDebounced('command-palette-search', 'No results found')
+    } else {
+      announcePoliteDebounced(
+        'command-palette-search',
+        `${count} ${count === 1 ? 'result' : 'results'} found`,
+      )
+    }
+  },
+)
 
 // Reset selection on query change and perform search
 watch(query, (newQuery) => {
@@ -876,6 +900,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   latestSearchId++
+  cancelDebouncedAnnouncement('command-palette-search')
   document.removeEventListener('keydown', handleGlobalKeydown)
   if (searchDebounceTimer) {
     clearTimeout(searchDebounceTimer)

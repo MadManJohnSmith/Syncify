@@ -15,6 +15,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { mockInvoke, resetMocks, emitMockEvent } from '../setup'
 import { TauriEvents } from '@/api/tauri'
 import { useToast } from '@/composables/useToast'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import type { Account, Service, ServiceStatus } from '@/api/types'
 import AccountsView from '@/views/AccountsView.vue'
 
@@ -604,8 +605,10 @@ describe('No se pudieron leer las cuentas (#894)', () => {
     const wrapper = await mountAccounts()
 
     const notice = wrapper.find('[data-testid="accounts-load-error"]')
-    expect(notice.attributes('role')).toBe('alert')
+    expect(notice.exists()).toBe(true)
+    expect(useLiveAnnouncer().assertiveMessage.value).toMatch(/Database error/)
     expect(notice.text()).toContain(REASON)
+    resetLiveAnnouncer()
     // Retry y copiar el mensaje completo.
     expect(notice.findAll('button')).toHaveLength(2)
     expect(wrapper.find('[data-testid="accounts-empty-state"]').exists()).toBe(false)

@@ -3,8 +3,9 @@
  * Contextual bulk-selection bar shown while one or more rows are selected.
  * Sits cleanly in the current surface palette using centralized tokens.
  */
-import { computed } from 'vue'
+import { computed, onUnmounted, watch } from 'vue'
 import AppBadge from './AppBadge.vue'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 
 defineOptions({ inheritAttrs: false })
 
@@ -13,12 +14,14 @@ const props = withDefaults(
     count: number
     label?: string
     clearLabel?: string
+    regionLabel?: string
     testid?: string
     showCountBadge?: boolean
   }>(),
   {
     label: undefined,
     clearLabel: 'Clear',
+    regionLabel: 'Selection actions',
     testid: 'selection-bar',
     showCountBadge: true,
   },
@@ -27,6 +30,31 @@ const props = withDefaults(
 const emit = defineEmits<{ clear: [] }>()
 
 const summary = computed(() => props.label || `${props.count} selected`)
+const { announcePolite, announcePoliteDebounced, cancelDebouncedAnnouncement } = useLiveAnnouncer()
+const announceKey = `selection-bar:${props.testid}`
+
+watch(
+  [() => props.count, summary],
+  ([nextCount, nextSummary], prev) => {
+    const prevCount = prev?.[0] ?? 0
+    if (nextCount > 0) {
+      if (prevCount === 0) {
+        cancelDebouncedAnnouncement(announceKey)
+        announcePolite(nextSummary)
+      } else {
+        announcePoliteDebounced(announceKey, nextSummary)
+      }
+    } else if (prevCount > 0) {
+      cancelDebouncedAnnouncement(announceKey)
+      announcePolite('Selection cleared')
+    }
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  cancelDebouncedAnnouncement(announceKey)
+})
 </script>
 
 <template>
@@ -36,7 +64,7 @@ const summary = computed(() => props.label || `${props.count} selected`)
       v-bind="$attrs"
       class="selection-bar"
       role="region"
-      aria-live="polite"
+      :aria-label="regionLabel"
       :data-testid="testid"
     >
       <div class="selection-bar__info">

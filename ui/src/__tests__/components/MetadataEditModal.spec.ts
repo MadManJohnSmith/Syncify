@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import MetadataEditModal from '@/components/MetadataEditModal.vue'
+import { resetLiveAnnouncer, useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { useDialog } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 
@@ -187,8 +188,9 @@ describe('MetadataEditModal dirty-state guard', () => {
     expect(errorId).toBeTruthy()
     const alertEl = document.getElementById(errorId!)
     expect(alertEl).not.toBeNull()
-    expect(alertEl?.getAttribute('role')).toBe('alert')
+    expect(useLiveAnnouncer().assertiveMessage.value).toMatch(/title/i)
     expect(artistInput.getAttribute('aria-invalid')).toBeNull()
+    resetLiveAnnouncer()
 
     // Restore valid title and simulate backend save error -> links both required inputs
     mockInvoke((cmd) => {

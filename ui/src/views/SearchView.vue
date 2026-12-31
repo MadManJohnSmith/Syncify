@@ -431,6 +431,7 @@ import {
 import { getAccounts } from '@/api/accounts'
 import { downloadQualityLabelForCaps, getGlobalMaxQuality, getQualityPreferences } from '@/api/settings'
 import { useToast } from '@/composables/useToast'
+import { useLiveAnnouncer } from '@/composables/useLiveAnnouncer'
 import { playFailureToast } from '@/utils/playFailure'
 import { usePlayer } from '@/composables/usePlayer'
 import { useTrackedDownloadJobs } from '@/composables/useTrackedDownloadJobs'
@@ -467,6 +468,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const router = useRouter()
 const toast = useToast()
+const { announcePolite, announceAssertive } = useLiveAnnouncer()
 const player = usePlayer()
 const entityActions = useEntityActions()
 const { density } = useDensity()
@@ -1219,6 +1221,18 @@ async function performSearch(rawQuery: string) {
     resultsQuery.value = query
     selectedIndex.value = localOptions.value.length > 0 ? 0 : -1
     resetVirtualScroll()
+
+    if (localSearchError.value) {
+      announceAssertive(`Search failed: ${localSearchError.value}`)
+    } else if (!hasAnyLocalResults.value) {
+      announcePolite(`No results found for "${query}".`)
+    } else {
+      const parts: string[] = []
+      if (artistsTotal.value > 0) parts.push(`${artistsTotal.value} ${artistsTotal.value === 1 ? 'artist' : 'artists'}`)
+      if (albumsTotal.value > 0) parts.push(`${albumsTotal.value} ${albumsTotal.value === 1 ? 'album' : 'albums'}`)
+      if (tracksTotal.value > 0) parts.push(`${tracksTotal.value} ${tracksTotal.value === 1 ? 'track' : 'tracks'}`)
+      announcePolite(`Found ${parts.join(', ')} for "${query}".`)
+    }
   } finally {
     if (requestId === libraryRequestId) isLoading.value = false
   }
@@ -1233,10 +1247,16 @@ async function loadMoreTracks() {
     const result = await searchTracks(query, tracks.value.length, SEARCH_PAGE)
     if (requestId !== libraryRequestId) return
     const seen = new Set(tracks.value.map(t => t.id))
-    tracks.value = [...tracks.value, ...(result?.tracks ?? []).filter(t => !seen.has(t.id))]
+    const added = (result?.tracks ?? []).filter(t => !seen.has(t.id))
+    tracks.value = [...tracks.value, ...added]
     if ((result?.tracks ?? []).length === 0) tracksTotal.value = tracks.value.length
+    if (added.length > 0) {
+      announcePolite(`Loaded ${added.length} more ${added.length === 1 ? 'track' : 'tracks'}. Showing ${tracks.value.length} of ${tracksTotal.value}.`)
+    }
   } catch (error) {
-    if (requestId === libraryRequestId) tracksError.value = String(error)
+    if (requestId === libraryRequestId) {
+      tracksError.value = String(error)
+    }
   } finally {
     isLoadingMore.value = false
   }
