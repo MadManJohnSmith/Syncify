@@ -286,10 +286,23 @@
                   <span class="truncate">{{ row.serviceLabel }}</span>
                 </span>
                 <span class="col-requested truncate">{{ row.requestedLabel }}</span>
-                <span class="col-delivered flex min-w-0 items-center" :title="row.deliveredLabel ?? ''">
+                <span
+                  class="col-delivered flex min-w-0 items-center"
+                  :title="row.deliveredLabel ? (row.belowRequest ? `${row.deliveredLabel} — below requested quality` : row.deliveredLabel) : ''"
+                >
+                  <AppBadge
+                    v-if="row.deliveredLabel && row.belowRequest"
+                    tone="warn"
+                    :icon="ICONS.status.warning"
+                    class="max-w-full min-w-0 overflow-hidden"
+                    data-testid="delivered-badge"
+                  >
+                    <span class="truncate">{{ row.deliveredLabel }}</span>
+                    <span class="sr-only"> (below requested quality)</span>
+                  </AppBadge>
                   <span
-                    v-if="row.deliveredLabel"
-                    :class="['truncate text-label-sm tracking-wide px-2 py-0.5 rounded-full border', row.belowRequest ? 'bg-warn/10 text-warn border-warn/30 font-medium' : getQualityStyle(row.deliveredLabel)]"
+                    v-else-if="row.deliveredLabel"
+                    :class="['truncate text-label-sm tracking-wide px-2 py-0.5 rounded-full border', getQualityStyle(row.deliveredLabel)]"
                     data-testid="delivered-badge"
                   >{{ row.deliveredLabel }}</span>
                   <span v-else class="text-ink-3 font-mono">—</span>
@@ -1394,8 +1407,12 @@ async function requeueCancelled(id: number) {
 // fallida, Supr la quita y Esc cierra el detalle.
 function rowAriaLabel(row: DownloadRow): string {
   const progress = row.percent !== null ? ` ${Math.round(row.percent)}%` : ''
+  const qualityNote =
+    row.belowRequest && row.deliveredLabel
+      ? `. Delivered ${row.deliveredLabel}, below requested quality`
+      : ''
   const note = row.note ? `. ${row.note}` : ''
-  return `${row.statusLabel}${progress}: ${row.title} by ${row.artist}${note}`
+  return `${row.statusLabel}${progress}: ${row.title} by ${row.artist}${qualityNote}${note}`
 }
 
 function focusRowAt(index: number) {

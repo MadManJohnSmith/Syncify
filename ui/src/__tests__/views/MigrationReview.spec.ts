@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import MigrationView from '@/views/MigrationView.vue'
+import { ICONS } from '@/design/icons'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../setup'
 
@@ -359,32 +360,56 @@ describe('doubtful match review before starting (M04 #169)', () => {
 
     // Row 1: live version differs in title, album, and duration (+13s > 3s)
     const liveRow = rows[0]
+    expect(liveRow.find('[data-testid="review-row-status"]').attributes('data-status-tone')).toBe('warn')
+    expect(liveRow.find('[data-testid="review-row-status"] .status-indicator__label').text()).toBe('Needs review')
+    expect(liveRow.find('[data-testid="review-row-status"] .app-icon').text()).toBe(ICONS.status.warning)
     expect(liveRow.find('[data-testid="review-source-duration"]').text()).toBe('2:49')
-    expect(liveRow.find('[data-testid="review-suggested-title"]').text()).toBe('Breathe (In the Air) - Live at Wembley 1974')
-    expect(liveRow.find('[data-testid="review-suggested-title"] [data-diff="true"]').exists()).toBe(true)
+
+    const titleDiff = liveRow.find('[data-testid="review-suggested-title"] [data-diff="true"]')
+    expect(titleDiff.exists()).toBe(true)
+    expect(titleDiff.classes().includes('border-dashed')).toBe(true)
+    expect(titleDiff.find('.app-icon').text()).toBe(ICONS.status.warning)
+    expect(titleDiff.find('.app-icon').attributes('aria-hidden')).toBe('true')
+    expect(titleDiff.find('.sr-only').text()).toMatch(/Differs from source/)
+    expect(liveRow.find('[data-testid="review-suggested-title"]').text()).toMatch(/Breathe \(In the Air\) - Live at Wembley 1974/)
+
     expect(liveRow.find('[data-testid="review-suggested-artist"]').attributes('data-diff')).toBeUndefined()
-    expect(liveRow.find('[data-testid="review-suggested-album"]').text()).toBe('The Dark Side of the Moon (Live)')
-    expect(liveRow.find('[data-testid="review-suggested-album"]').attributes('data-diff')).toBe('true')
+    expect(liveRow.find('[data-testid="review-suggested-artist"] .app-icon').exists()).toBe(false)
+
+    const albumDiff = liveRow.find('[data-testid="review-suggested-album"]')
+    expect(albumDiff.attributes('data-diff')).toBe('true')
+    expect(albumDiff.classes().includes('border-dashed')).toBe(true)
+    expect(albumDiff.find('.app-icon').text()).toBe(ICONS.status.warning)
+    expect(albumDiff.find('.sr-only').text()).toMatch(/Differs from source/)
+    expect(albumDiff.text()).toMatch(/The Dark Side of the Moon \(Live\)/)
+
     expect(liveRow.find('[data-testid="review-suggested-duration"]').text()).toBe('3:02')
     expect(liveRow.find('[data-testid="review-diff-duration"]').text()).toBe('+13s')
     expect(liveRow.find('[data-testid="review-suggested-quality"]').text()).toBe('24-bit FLAC')
 
     // Row 2: duration within 3s (+2s) has no duration diff cue; absent album & quality omitted cleanly
     const cleanRow = rows[1]
+    expect(cleanRow.find('[data-testid="review-row-status"]').attributes('data-status-tone')).toBe('warn')
     expect(cleanRow.find('[data-testid="review-suggested-title"] [data-diff="true"]').exists()).toBe(false)
     expect(cleanRow.find('[data-testid="review-suggested-album"]').exists()).toBe(false)
     expect(cleanRow.find('[data-testid="review-suggested-quality"]').exists()).toBe(false)
     expect(cleanRow.find('[data-testid="review-diff-duration"]').exists()).toBe(false)
     expect(cleanRow.find('[data-testid="review-suggested-duration"]').text()).toBe('4:13')
 
-    // Row 3: no automatic suggestion shows fallback message and hides Use suggestion
+    // Row 3: no automatic suggestion shows fallback message, error row status, and hides Use suggestion
     const noneRow = rows[2]
+    expect(noneRow.find('[data-testid="review-row-status"]').attributes('data-status-tone')).toBe('error')
+    expect(noneRow.find('[data-testid="review-row-status"] .status-indicator__label').text()).toBe('No match')
+    expect(noneRow.find('[data-testid="review-row-status"] .app-icon').text()).toBe(ICONS.status.error)
     expect(noneRow.find('[data-testid="review-no-suggestion"]').exists()).toBe(true)
     expect(noneRow.find('[data-testid="review-use-suggestion"]').exists()).toBe(false)
 
-    // Clicking Use suggestion updates confirmation banner with destination title, artist, and service
+    // Clicking Use suggestion updates row status to Accepted and confirmation banner
     await liveRow.find('[data-testid="review-use-suggestion"]').trigger('click')
     await flushPromises()
+    expect(wrapper.findAll('[data-testid="review-panel-item"]')[0].find('[data-testid="review-row-status"]').attributes('data-status-tone')).toBe('ok')
+    expect(wrapper.findAll('[data-testid="review-panel-item"]')[0].find('[data-testid="review-row-status"] .status-indicator__label').text()).toBe('Accepted')
+    expect(wrapper.findAll('[data-testid="review-panel-item"]')[0].find('[data-testid="review-row-status"] .app-icon').text()).toBe(ICONS.status.success)
     expect(wrapper.find('[data-testid="review-decision-message"]').text()).toBe(
       'check_circle"Breathe (In the Air)" will migrate to "Breathe (In the Air) - Live at Wembley 1974" by Pink Floyd on Qobuz.',
     )

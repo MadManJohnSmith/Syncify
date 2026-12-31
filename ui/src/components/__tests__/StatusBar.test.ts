@@ -477,7 +477,7 @@ describe('StatusBar (Tinta frame footer)', () => {
     await flushPromises()
     expect(setCalls).toEqual(['alsa:usb-dac'])
     expect(wrapper.find('[data-testid="status-bar-output-device-popover"]').exists()).toBe(false)
-    expect(trigger.attributes('aria-label')).toBe('Audio output: Schiit Modi USB DAC')
+    expect(trigger.attributes('aria-label')).toBe('Audio output: Schiit Modi USB DAC (custom device)')
 
     // Disconnected saved device renders friendly label + fallback banner without raw hardware ID
     mockInvoke((cmd) => {

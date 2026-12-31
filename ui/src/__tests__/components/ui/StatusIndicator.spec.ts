@@ -8,7 +8,9 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { StatusIndicator, STATUS_TONE_ICONS, type StatusTone } from '@/components/ui'
 import AppHeader from '@/components/shell/AppHeader.vue'
+import AudioOutputDeviceSwitcher from '@/components/player/AudioOutputDeviceSwitcher.vue'
 import SettingsMetadata from '@/views/settings/SettingsMetadata.vue'
+import { useAudioOutputDevices } from '@/composables/useAudioOutputDevices'
 import { ICONS } from '@/design/icons'
 import { useToast } from '@/composables/useToast'
 import { mockInvoke, resetMocks } from '../../setup'
@@ -233,5 +235,95 @@ describe('SettingsMetadata enrichment status indicators', () => {
       'Skipped (precedence)',
       'Failed',
     ])
+  })
+})
+
+describe('AudioOutputDeviceSwitcher non-color status cues', () => {
+  const { applyAudioOutputState } = useAudioOutputDevices()
+
+  function resetAudioOutputState() {
+    applyAudioOutputState({
+      devices: [
+        { id: 'default', name: 'Built-in Audio', is_default: true },
+        { id: 'usb-dac', name: 'USB DAC', is_default: false },
+      ],
+      selected_device_id: null,
+      selected_device_name: null,
+      active_device_id: 'default',
+      active_device_name: 'Built-in Audio',
+      using_default: true,
+      fallback_reason: null,
+    })
+  }
+
+  beforeEach(() => {
+    resetMocks()
+    resetAudioOutputState()
+  })
+
+  afterEach(() => {
+    resetAudioOutputState()
+  })
+
+  it('renders no status glyph and announces default device when using system default', () => {
+    const wrapper = mount(AudioOutputDeviceSwitcher, {
+      props: { variant: 'sidebar', testIdPrefix: 'sidebar-output' },
+    })
+
+    const trigger = wrapper.get('[data-testid="sidebar-output-trigger"]')
+    expect(trigger.attributes('aria-label')).toBe('Audio output: Built-in Audio (System Default)')
+    expect(wrapper.find('[data-testid="sidebar-output-status-fallback"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sidebar-output-status-custom"]').exists()).toBe(false)
+  })
+
+  it('renders a distinct check glyph and custom device label when a non-default device is active', () => {
+    applyAudioOutputState({
+      devices: [
+        { id: 'default', name: 'Built-in Audio', is_default: true },
+        { id: 'usb-dac', name: 'USB DAC', is_default: false },
+      ],
+      selected_device_id: 'usb-dac',
+      selected_device_name: 'USB DAC',
+      active_device_id: 'usb-dac',
+      active_device_name: 'USB DAC',
+      using_default: false,
+      fallback_reason: null,
+    })
+
+    const wrapper = mount(AudioOutputDeviceSwitcher, {
+      props: { variant: 'statusbar', testIdPrefix: 'statusbar-output' },
+    })
+
+    const trigger = wrapper.get('[data-testid="statusbar-output-trigger"]')
+    expect(trigger.attributes('aria-label')).toBe('Audio output: USB DAC (custom device)')
+    expect(trigger.attributes('title')).toBe('Audio output: USB DAC (custom device)')
+    expect(wrapper.find('[data-testid="statusbar-output-status-fallback"]').exists()).toBe(false)
+    const customBadge = wrapper.get('[data-testid="statusbar-output-status-custom"]')
+    expect(customBadge.attributes('aria-hidden')).toBe('true')
+    expect(customBadge.get('.app-icon').text()).toBe(ICONS.status.check)
+  })
+
+  it('renders a distinct warning glyph and fallback label when fallbackReason is active', () => {
+    applyAudioOutputState({
+      devices: [{ id: 'default', name: 'Built-in Audio', is_default: true }],
+      selected_device_id: 'usb-dac',
+      selected_device_name: 'USB DAC',
+      active_device_id: 'default',
+      active_device_name: 'Built-in Audio',
+      using_default: true,
+      fallback_reason: 'Selected device disconnected; using system default.',
+    })
+
+    const wrapper = mount(AudioOutputDeviceSwitcher, {
+      props: { variant: 'fullscreen', testIdPrefix: 'fullscreen-output' },
+    })
+
+    const trigger = wrapper.get('[data-testid="fullscreen-output-trigger"]')
+    expect(trigger.attributes('aria-label')).toBe('Audio output: Built-in Audio (System Default) (fallback active)')
+    expect(trigger.attributes('title')).toBe('Audio output: Built-in Audio (System Default) (fallback active)')
+    expect(wrapper.find('[data-testid="fullscreen-output-status-custom"]').exists()).toBe(false)
+    const fallbackBadge = wrapper.get('[data-testid="fullscreen-output-status-fallback"]')
+    expect(fallbackBadge.attributes('aria-hidden')).toBe('true')
+    expect(fallbackBadge.get('.app-icon').text()).toBe(ICONS.status.warning)
   })
 })
