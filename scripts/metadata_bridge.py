@@ -16,6 +16,7 @@ import sys
 import os
 import argparse
 import json
+import re
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any, TextIO
@@ -138,16 +139,65 @@ def enrich_track(track: str, artist: str, isrc: str | None = None, album: str | 
         raise BridgeFailure(str(e)) from e
 
 
+BATCH_MAX_CONCURRENCY = 8
+
+
+def _normalize_isrc(isrc: str) -> str:
+    """Normalize an ISRC for in-batch deduplication (uppercase, stripped of hyphens/spaces)."""
+    return re.sub(r"[\s-]+", "", isrc).upper()
+
+
+def _normalize_lastfm_key(artist: str, title: str) -> tuple[str, str]:
+    """Normalize an (artist, title) pair for in-batch Last.fm deduplication."""
+    return (" ".join(artist.split()).casefold(), " ".join(title.split()).casefold())
+
+
+class _CoalescingMusicBrainzEnricher:
+    """In-batch coalescing wrapper around MusicBrainzEnricher keyed by normalized ISRC."""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self._inflight: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
+
+    async def query_by_isrc(self, isrc: str) -> dict[str, Any] | None:
+        key = _normalize_isrc(isrc)
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(self._inner.query_by_isrc(key))
+            self._inflight[key] = task
+        return await asyncio.shield(task)
+
+
+class _CoalescingLastFmEnricher:
+    """In-batch coalescing wrapper around LastFmEnricher keyed by normalized (artist, title)."""
+
+    def __init__(self, inner: Any):
+        self._inner = inner
+        self._inflight: dict[tuple[str, str], asyncio.Task[dict[str, Any] | None]] = {}
+
+    async def get_track_tags(self, artist: str, track: str) -> dict[str, Any] | None:
+        key = _normalize_lastfm_key(artist, track)
+        task = self._inflight.get(key)
+        if task is None:
+            task = asyncio.create_task(self._inner.get_track_tags(artist, track))
+            self._inflight[key] = task
+        return await asyncio.shield(task)
+
+
 async def enrich_batch_stream(
     input_stream: TextIO,
     output_stream: TextIO,
     *,
     lastfm_api_key: str | None = None,
+    max_concurrency: int = BATCH_MAX_CONCURRENCY,
 ) -> None:
     """Read NDJSON track objects from input_stream and emit flushed NDJSON results.
 
     Opens MusicBrainzEnricher and (when configured) LastFmEnricher once for the
-    entire stream so aiohttp.ClientSession connections are reused across tracks.
+    entire stream so aiohttp.ClientSession connections are reused across tracks,
+    reads input lines without blocking the asyncio loop, executes tracks under a
+    bounded concurrency limit with in-batch lookup coalescing, and serializes
+    NDJSON writes to output_stream.
     """
     from services.metadata_enrichment import (
         LastFmEnricher,
@@ -156,66 +206,96 @@ async def enrich_batch_stream(
     )
 
     lastfm_key = lastfm_api_key if lastfm_api_key is not None else os.getenv("LASTFM_API_KEY")
+    bounded_concurrency = max(1, int(max_concurrency))
 
     async with AsyncExitStack() as stack:
-        mb_enricher = await stack.enter_async_context(MusicBrainzEnricher())
-        lastfm_enricher = (
+        raw_mb_enricher = await stack.enter_async_context(MusicBrainzEnricher())
+        raw_lastfm_enricher = (
             await stack.enter_async_context(LastFmEnricher(lastfm_key))
             if lastfm_key
             else None
         )
+        mb_enricher = _CoalescingMusicBrainzEnricher(raw_mb_enricher)
+        lastfm_enricher = (
+            _CoalescingLastFmEnricher(raw_lastfm_enricher)
+            if raw_lastfm_enricher is not None
+            else None
+        )
 
-        while True:
-            raw_line = input_stream.readline()
-            if not raw_line:
-                break
-            line = raw_line.strip()
-            if not line:
-                continue
+        queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        write_lock = asyncio.Lock()
 
-            try:
-                item = json.loads(line)
-                if not isinstance(item, dict):
-                    raise ValueError("Batch item must be a JSON object")
-            except Exception as exc:
-                write_ndjson_line(
-                    output_stream,
-                    {"index": None, "success": False, "error": f"Invalid JSON input: {exc}"},
-                )
-                continue
+        async def _emit(payload: dict[str, Any]) -> None:
+            async with write_lock:
+                write_ndjson_line(output_stream, payload)
 
-            index = item.get("index")
-            title = str(item.get("title") or "")
-            artist = str(item.get("artist") or "")
-            isrc_raw = item.get("isrc")
-            isrc = str(isrc_raw).strip() if isrc_raw is not None else None
-            if not isrc:
-                isrc = None
-            album_raw = item.get("album")
-            album = str(album_raw).strip() if album_raw is not None else None
-            if not album:
-                album = None
+        async def _worker() -> None:
+            while True:
+                entry = await queue.get()
+                if entry is None:
+                    return
+                kind, payload = entry
+                if kind == "error":
+                    await _emit(payload)
+                    continue
 
-            try:
-                result = await enrich_metadata(
-                    isrc=isrc,
-                    artist=artist,
-                    title=title,
-                    lastfm_api_key=lastfm_key,
-                    album=album,
-                    mb_enricher=mb_enricher,
-                    lastfm_enricher=lastfm_enricher,
-                )
-                data = extract_enriched_metadata(result)
-                write_ndjson_line(
-                    output_stream,
-                    {"index": index, "success": True, "data": data},
-                )
-            except Exception as exc:
-                write_ndjson_line(
-                    output_stream,
-                    {"index": index, "success": False, "error": str(exc)},
-                )
+                index, title, artist, isrc, album = payload
+                try:
+                    result = await enrich_metadata(
+                        isrc=isrc,
+                        artist=artist,
+                        title=title,
+                        lastfm_api_key=lastfm_key,
+                        album=album,
+                        mb_enricher=mb_enricher,
+                        lastfm_enricher=lastfm_enricher,
+                    )
+                    data = extract_enriched_metadata(result)
+                    await _emit({"index": index, "success": True, "data": data})
+                except Exception as exc:
+                    await _emit({"index": index, "success": False, "error": str(exc)})
+
+        workers = [asyncio.create_task(_worker()) for _ in range(bounded_concurrency)]
+
+        try:
+            while True:
+                raw_line = await asyncio.to_thread(input_stream.readline)
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+
+                try:
+                    item = json.loads(line)
+                    if not isinstance(item, dict):
+                        raise ValueError("Batch item must be a JSON object")
+                except Exception as exc:
+                    queue.put_nowait(
+                        (
+                            "error",
+                            {"index": None, "success": False, "error": f"Invalid JSON input: {exc}"},
+                        )
+                    )
+                    continue
+
+                index = item.get("index")
+                title = str(item.get("title") or "")
+                artist = str(item.get("artist") or "")
+                isrc_raw = item.get("isrc")
+                isrc = str(isrc_raw).strip() if isrc_raw is not None else None
+                if not isrc:
+                    isrc = None
+                album_raw = item.get("album")
+                album = str(album_raw).strip() if album_raw is not None else None
+                if not album:
+                    album = None
+
+                queue.put_nowait(("track", (index, title, artist, isrc, album)))
+        finally:
+            for _ in workers:
+                queue.put_nowait(None)
+            await asyncio.gather(*workers)
 
 
 def run_enrich_batch(
