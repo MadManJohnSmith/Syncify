@@ -1776,8 +1776,10 @@ pub async fn get_recovery_audit_summary(db: &SqlitePool) -> Result<RecoveryAudit
     .await
     .map_err(|e| format!("Failed to fetch recovery audit history: {}", e))?;
 
-    let mut summary = RecoveryAuditSummary::default();
-    summary.total_journal_scanned = rows.len();
+    let mut summary = RecoveryAuditSummary {
+        total_journal_scanned: rows.len(),
+        ..Default::default()
+    };
 
     for r in rows {
         let op_id: String = r.get("operation_id");

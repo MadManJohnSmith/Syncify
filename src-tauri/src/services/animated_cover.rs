@@ -5,6 +5,7 @@
 //!    -> Catálogo con `editorialVideo` (HLS .m3u8) probando storefronts.
 //! 2. Tidal (fallback): búsqueda anónima con `x-tidal-token` (bundle público)
 //!    -> campo `videoCover` del álbum (UUID) -> MP4 en resources.tidal.com.
+//!
 //! Pipeline común:
 //! 3. Convierte el stream a sidecars WebP animado (`cover.webp`,
 //!    `cover.animated.webp`) con ffmpeg.

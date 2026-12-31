@@ -37,6 +37,7 @@ pub type DbPool = Pool<Sqlite>;
 ///   - 0042: la original (0042_add_qobuz_id_to_albums.sql) fue borrada y su
 ///     número reusado por 0042_fix_tidal_album_artwork_urls.sql en 19fa05d.
 ///   - 0064: editada in situ en eb7c7dd (se añadió la deduplicación de ISRCs).
+///
 /// ═══════════════════════════════════════════════════════════════════════
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 

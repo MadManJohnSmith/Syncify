@@ -2510,7 +2510,7 @@ where
                             // Sidecar .lrc ONLY for valid synced lyrics (KaraokeWordSynced or LineSynced)
                             if let Some(ref lrc_content) = sidecar_opt {
                                 let lrc_sidecar = staged_file_path.with_extension("lrc");
-                                if let Ok(_) = tokio::fs::write(&lrc_sidecar, lrc_content).await {
+                                if tokio::fs::write(&lrc_sidecar, lrc_content).await.is_ok() {
                                     info!(provider = %res.provider, sync_type = ?res.sync_type, "[Pipeline §6b] Synced lyrics acquired and sidecar staged");
                                 }
                                 let sync_level = res.stored_sync_level();

@@ -20,12 +20,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Suelo medido sobre `src-tauri/src` y `crates/*/src`, sin ficheros de test ni
 # items `#[cfg(test)]`. Cuenta cada lint individual dentro de `#[allow(...)]` y
-# `#![allow(...)]` (43 lints en 33 bloques antes de quemar 3 lints de crate en
-# `src-tauri/src/lib.rs`, bajado a 40). `INNER_ALLOW_BASELINE` fija ademas un
-# techo independiente para `#![allow(...)]` a nivel de crate/modulo (11 -> 8)
-# para que los allows de crate no puedan crecer al podar allows de item.
-ALLOW_BASELINE = 40
-INNER_ALLOW_BASELINE = 8
+# `#![allow(...)]` (43 lints en 33 bloques -> 40 tras quemar 3 lints de crate en
+# `e33fddb4` -> 34 tras quemar los 6 lints no-firma en `src-tauri/src/lib.rs`).
+# `INNER_ALLOW_BASELINE` fija ademas un techo independiente para `#![allow(...)]`
+# a nivel de crate/modulo (11 -> 8 -> 2) para que los allows de crate no puedan
+# crecer al podar allows de item.
+ALLOW_BASELINE = 34
+INNER_ALLOW_BASELINE = 2
 ALLOW_ATTR_PATTERN = re.compile(r"#\s*(!?)\s*\[\s*allow\s*\(([^)]*)\)\s*\]")
 CFG_TEST_PATTERN = re.compile(r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test\b")
 CFG_TEST_OUT_OF_LINE_MOD = re.compile(
