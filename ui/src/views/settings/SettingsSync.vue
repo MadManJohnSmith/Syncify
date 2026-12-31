@@ -35,18 +35,24 @@
 
       <DownloadConcurrencySection />
 
-      <div class="flex items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
-        <label for="rate-limit-delay" class="font-medium text-ink">Delay between downloads (ms)</label>
-        <input
-          id="rate-limit-delay"
-          type="number"
-          v-model.number="syncSettings.globalSettings.rateLimitDelayMs"
-          @change="saveRateLimitDelay"
-          min="0" max="5000" step="100"
-          class="w-20 px-2 py-1 bg-surface border border-line rounded text-sm text-ink"
-        >
+      <div>
+        <div class="flex items-center justify-between gap-4 p-4 bg-shell border border-line rounded-lg">
+          <label for="rate-limit-delay" class="font-medium text-ink">Delay between downloads (ms)</label>
+          <input
+            id="rate-limit-delay"
+            type="number"
+            v-model.number="syncSettings.globalSettings.rateLimitDelayMs"
+            :aria-invalid="rateLimitDelayField.ariaInvalid.value"
+            :aria-describedby="rateLimitDelayField.describedBy.value"
+            @change="saveRateLimitDelay"
+            min="0" max="5000" step="100"
+            class="w-20 px-2 py-1 bg-surface border border-line rounded text-sm text-ink"
+          >
+        </div>
+        <div aria-live="assertive" aria-atomic="true">
+          <p v-if="delayError" :id="rateLimitDelayField.errorId.value" data-testid="rate-limit-delay-error" role="alert" class="mt-2 text-xs text-error">{{ delayError }}</p>
+        </div>
       </div>
-      <p v-if="delayError" data-testid="rate-limit-delay-error" role="alert" class="text-xs text-error">{{ delayError }}</p>
     </section>
 
     <!-- #464: estado del scheduler de #455 y pausa manual. S-05: el
@@ -264,6 +270,7 @@ import { syncSchedulerApi } from '@/api/syncScheduler'
 import { migrationApi } from '@/api/migration'
 import { reportSaveError } from '@/api/saveStatus'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import { confirm } from '@/composables/useToast'
 import type {
   SyncSchedulerPauseCause,
@@ -274,6 +281,10 @@ import type {
 const syncSettings = useSyncSettings()
 
 const delayError = ref<string | null>(null)
+const rateLimitDelayField = useFieldError({
+  fieldId: 'rate-limit-delay',
+  error: delayError,
+})
 
 async function saveRateLimitDelay() {
   const value = syncSettings.globalSettings.rateLimitDelayMs

@@ -119,39 +119,49 @@
       <div class="p-6 rounded-xl border border-line bg-surface space-y-4">
         <h4 class="font-medium text-ink mb-2">Template Editor</h4>
         
-        <div class="space-y-4">
-          <div>
-            <label :for="`${formId}-folder-template`" class="block text-sm font-medium text-ink mb-2">Folder template</label>
-            <input 
-              :id="`${formId}-folder-template`"
-              type="text" 
-              data-testid="folder-template-input"
-              v-model="folderTemplate" 
-              @input="selectedPreset = 'Custom'" 
-              @blur="saveTemplates"
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
-            />
+        <div>
+          <div class="space-y-4">
+            <div>
+              <label :for="`${formId}-folder-template`" class="block text-sm font-medium text-ink mb-2">Folder template</label>
+              <input 
+                :id="`${formId}-folder-template`"
+                type="text" 
+                data-testid="folder-template-input"
+                v-model="folderTemplate" 
+                :aria-invalid="folderTemplateField.ariaInvalid.value"
+                :aria-describedby="folderTemplateField.describedBy.value"
+                @input="selectedPreset = 'Custom'" 
+                @blur="saveTemplates"
+                class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
+              />
+            </div>
+            <div>
+              <label :for="`${formId}-file-template`" class="block text-sm font-medium text-ink mb-2">File naming template</label>
+              <input 
+                :id="`${formId}-file-template`"
+                type="text" 
+                data-testid="file-template-input"
+                v-model="fileTemplate" 
+                :aria-invalid="fileTemplateField.ariaInvalid.value"
+                :aria-describedby="fileTemplateField.describedBy.value"
+                @input="selectedPreset = 'Custom'" 
+                @blur="saveTemplates"
+                class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
+              />
+            </div>
           </div>
-          <div>
-            <label :for="`${formId}-file-template`" class="block text-sm font-medium text-ink mb-2">File naming template</label>
-            <input 
-              :id="`${formId}-file-template`"
-              type="text" 
-              data-testid="file-template-input"
-              v-model="fileTemplate" 
-              @input="selectedPreset = 'Custom'" 
-              @blur="saveTemplates"
-              class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink font-mono text-sm focus-visible:focus-ring focus:border-accent"
-            />
+
+          <div aria-live="assertive" aria-atomic="true">
+            <p v-if="templateError" :id="templateErrorId" data-testid="template-error" role="alert" class="mt-2 text-xs text-error">{{ templateError }}</p>
+          </div>
+
+          <div aria-live="assertive" aria-atomic="true">
+            <p v-if="unknownTemplateVariables.length" :id="unknownTemplateVariablesId" data-testid="unknown-template-variables" role="alert" class="mt-2 text-xs text-warn">
+              Unknown variables are removed from the generated path:
+              <span class="font-mono">{{ unknownTemplateVariables.join(', ') }}</span>
+            </p>
           </div>
         </div>
-
-        <p v-if="templateError" data-testid="template-error" role="alert" class="text-xs text-error">{{ templateError }}</p>
-
-        <p v-if="unknownTemplateVariables.length" data-testid="unknown-template-variables" role="alert" class="text-xs text-warn">
-          Unknown variables are removed from the generated path:
-          <span class="font-mono">{{ unknownTemplateVariables.join(', ') }}</span>
-        </p>
 
         <!-- Template Variables Cheat Sheet -->
         <div class="mt-4">
@@ -206,14 +216,16 @@
               :id="`${formId}-artist-separator`"
               type="text"
               v-model="downloadSettings.folderSettings.artist_separator"
-              :aria-describedby="`${formId}-artist-separator-hint`"
-              :aria-invalid="Boolean(separatorError)"
+              :aria-describedby="artistSeparatorField.describedBy.value"
+              :aria-invalid="artistSeparatorField.ariaInvalid.value"
               @change="saveArtistSeparator"
               placeholder=", "
               class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink placeholder:text-ink-3 text-sm focus-visible:focus-ring"
             />
             <p :id="`${formId}-artist-separator-hint`" class="text-[11px] text-ink-2 mt-1">Delimiter for multi-artist tracks (e.g., ', ', '; ', ' / ')</p>
-            <p v-if="separatorError" role="alert" class="text-xs text-error">{{ separatorError }}</p>
+            <div aria-live="assertive" aria-atomic="true">
+              <p v-if="separatorError" :id="artistSeparatorField.errorId.value" role="alert" class="mt-1 text-xs text-error">{{ separatorError }}</p>
+            </div>
           </div>
           <div>
             <label :for="`${formId}-replace-spaces`" class="block text-xs font-medium text-ink-2 mb-1">Replace spaces in filenames with</label>
@@ -239,13 +251,16 @@
             type="number"
             data-testid="max-path-length-input"
             v-model="downloadSettings.folderSettings.max_path_length"
-            :aria-invalid="Boolean(pathLengthError)"
+            :aria-invalid="maxPathLengthField.ariaInvalid.value"
+            :aria-describedby="maxPathLengthField.describedBy.value"
             @change="saveMaxPathLength"
             min="64"
             max="1024"
             class="w-full px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm focus-visible:focus-ring"
           />
-          <p v-if="pathLengthError" role="alert" class="text-xs text-error">{{ pathLengthError }}</p>
+          <div aria-live="assertive" aria-atomic="true">
+            <p v-if="pathLengthError" :id="maxPathLengthField.errorId.value" role="alert" class="mt-1 text-xs text-error">{{ pathLengthError }}</p>
+          </div>
         </div>
       </div>
     </section>
@@ -270,8 +285,11 @@ import RejectedDownloadsSection from '@/components/settings/RejectedDownloadsSec
 import SilenceTrimSection from '@/components/settings/SilenceTrimSection.vue'
 import AutoDownloadNewFavoritesToggle from '@/components/settings/AutoDownloadNewFavoritesToggle.vue'
 import { nextFormId } from '@/utils/formId'
+import { useFieldError } from '@/composables/useFieldError'
 
 const formId = nextFormId('settings-downloads')
+const templateErrorId = `${formId}-template-error`
+const unknownTemplateVariablesId = `${formId}-unknown-template-variables`
 
 const downloadSettings = useDownloadSettings()
 const toast = useToast()
@@ -541,6 +559,26 @@ async function saveArtistSeparator() {
   await downloadSettings.saveFolderSettings().catch(() => {})
 }
 const separatorError = ref<string | null>(null)
+
+const folderTemplateField = useFieldError({
+  errorId: templateErrorId,
+  error: templateError,
+  describedBy: () => (unknownTemplateVariables.value.length > 0 ? unknownTemplateVariablesId : undefined),
+})
+const fileTemplateField = useFieldError({
+  errorId: templateErrorId,
+  error: templateError,
+  describedBy: () => (unknownTemplateVariables.value.length > 0 ? unknownTemplateVariablesId : undefined),
+})
+const artistSeparatorField = useFieldError({
+  fieldId: `${formId}-artist-separator`,
+  error: separatorError,
+  describedBy: `${formId}-artist-separator-hint`,
+})
+const maxPathLengthField = useFieldError({
+  fieldId: `${formId}-max-path-length`,
+  error: pathLengthError,
+})
 
 onMounted(async () => {
   try {

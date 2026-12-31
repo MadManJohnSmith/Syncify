@@ -562,9 +562,12 @@
                 v-if="field.input === 'boolean'"
                 v-model="metadataEditValues[field.key]"
                 :aria-label="`New value for ${field.label}`"
+                :aria-invalid="metadataEditEnabled[field.key] ? metadataEditFieldError.ariaInvalid.value : undefined"
+                :aria-describedby="metadataEditEnabled[field.key] ? metadataEditFieldError.describedBy.value : undefined"
                 :disabled="!metadataEditEnabled[field.key]"
                 :data-testid="`metadata-edit-value-${field.key}`"
                 class="form-field"
+                @change="metadataEditError = ''"
               >
                 <option value="true">Yes</option>
                 <option value="false">No</option>
@@ -574,6 +577,8 @@
                 v-model="metadataEditValues[field.key]"
                 :type="field.input === 'number' ? 'number' : 'text'"
                 :aria-label="`New value for ${field.label}`"
+                :aria-invalid="metadataEditEnabled[field.key] ? metadataEditFieldError.ariaInvalid.value : undefined"
+                :aria-describedby="metadataEditEnabled[field.key] ? metadataEditFieldError.describedBy.value : undefined"
                 :min="field.min"
                 :max="field.max"
                 step="1"
@@ -581,13 +586,18 @@
                 :placeholder="field.placeholder"
                 :data-testid="`metadata-edit-value-${field.key}`"
                 class="form-field"
+                @input="metadataEditError = ''"
               />
             </div>
           </div>
-          <p class="form-hint" data-testid="metadata-edit-locked-note">
-            ISRC, MusicBrainz and provider ids are locked. They are never part of a batch edit.
-          </p>
-          <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+          <div>
+            <p class="form-hint" data-testid="metadata-edit-locked-note">
+              ISRC, MusicBrainz and provider ids are locked. They are never part of a batch edit.
+            </p>
+            <div aria-live="assertive" aria-atomic="true">
+              <p v-if="metadataEditError" :id="metadataEditFieldError.errorId.value" role="alert" class="mt-2 text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+            </div>
+          </div>
         </template>
 
         <!-- Paso 2: vista previa; cada omisión conserva el motivo del servidor -->
@@ -607,10 +617,14 @@
             <p class="form-hint">Each omitted track stays untouched; the count and the reason come from the server-side classification.</p>
           </div>
           <p v-else class="text-xs text-ink-2">No tracks omitted.</p>
-          <p class="form-hint">
-            The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
-          </p>
-          <p v-if="metadataEditError" class="text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+          <div>
+            <p class="form-hint">
+              The server re-checks the selection when it runs. If sync changed the library, the summary is recalculated.
+            </p>
+            <div aria-live="assertive" aria-atomic="true">
+              <p v-if="metadataEditError" :id="metadataEditFieldError.errorId.value" role="alert" class="mt-2 text-xs text-error" data-testid="metadata-edit-error">{{ metadataEditError }}</p>
+            </div>
+          </div>
         </template>
 
         <!-- Paso 3: resumen por bloques de L05, con omisiones y recálculo -->
@@ -1618,6 +1632,8 @@ import { toPlayerTrack as buildPlayerTrack } from '@/utils/playerTrack'
 import { ICONS } from '@/design/icons'
 import { DENSITY_ROW_HEIGHTS } from '@/design/system'
 import { useDensity } from '@/composables/useDensity'
+import { useFieldError } from '@/composables/useFieldError'
+import { nextFormId } from '@/utils/formId'
 import {
   computeAdjacentIndex,
   moveItemInList,
@@ -3421,6 +3437,11 @@ function emptyMetadataEditValues(): Record<LibraryMetadataEditField, string> {
 const metadataEditOpen = ref(false)
 const metadataEditBusy = ref(false)
 const metadataEditError = ref('')
+const metadataEditErrorId = nextFormId('library-metadata-edit-error')
+const metadataEditFieldError = useFieldError({
+  errorId: metadataEditErrorId,
+  error: metadataEditError,
+})
 const metadataEditEnabled = ref(emptyMetadataEditEnabled())
 const metadataEditValues = ref(emptyMetadataEditValues())
 const metadataEditFields = ref<LibraryMetadataEditFields | null>(null)
@@ -3546,6 +3567,7 @@ async function runBulkMetadataEdit(): Promise<void> {
     await loadLibrary()
   } catch (error) {
     console.error('Failed to run metadata edit:', error)
+    metadataEditError.value = metadataEditErrorMessage(error)
     toast.error('Batch metadata edit failed', String(error))
   } finally {
     metadataEditBusy.value = false

@@ -113,6 +113,8 @@
                 type="password"
                 autocomplete="off"
                 spellcheck="false"
+                :aria-invalid="lastfmApiKeyField.ariaInvalid.value"
+                :aria-describedby="lastfmApiKeyField.describedBy.value"
                 :placeholder="status.lastfm.apiKeyConfigured ? 'Enter new API key to replace' : 'Paste Last.fm API key'"
                 data-testid="lastfm-api-key-input"
                 class="flex-1 min-w-0 min-h-8 px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm placeholder:text-ink-2"
@@ -147,6 +149,8 @@
                 type="password"
                 autocomplete="off"
                 spellcheck="false"
+                :aria-invalid="lastfmApiSecretField.ariaInvalid.value"
+                :aria-describedby="lastfmApiSecretField.describedBy.value"
                 :placeholder="status.lastfm.apiSecretConfigured ? 'Enter new API secret to replace' : 'Paste Last.fm API secret'"
                 data-testid="lastfm-api-secret-input"
                 class="flex-1 min-w-0 min-h-8 px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm placeholder:text-ink-2"
@@ -266,14 +270,17 @@
           </div>
         </div>
 
-        <p
-          v-if="errors.lastfm"
-          role="alert"
-          class="text-sm text-error"
-          data-testid="lastfm-error"
-        >
-          {{ errors.lastfm }}
-        </p>
+        <div aria-live="assertive" aria-atomic="true">
+          <p
+            v-if="errors.lastfm"
+            :id="lastfmErrorId"
+            role="alert"
+            class="text-sm text-error"
+            data-testid="lastfm-error"
+          >
+            {{ errors.lastfm }}
+          </p>
+        </div>
       </section>
 
       <!-- ListenBrainz Provider Card -->
@@ -365,6 +372,8 @@
               type="password"
               autocomplete="off"
               spellcheck="false"
+              :aria-invalid="listenbrainzTokenField.ariaInvalid.value"
+              :aria-describedby="listenbrainzTokenField.describedBy.value"
               :placeholder="status.listenbrainz.tokenConfigured ? 'Paste a new token to replace' : 'Paste ListenBrainz user token'"
               data-testid="listenbrainz-token-input"
               class="flex-1 min-w-0 min-h-8 px-3 py-2 bg-shell border border-line rounded-lg text-ink text-sm placeholder:text-ink-2"
@@ -424,21 +433,24 @@
           </div>
         </div>
 
-        <p
-          v-if="errors.listenbrainz"
-          role="alert"
-          class="text-sm text-error"
-          data-testid="listenbrainz-error"
-        >
-          {{ errors.listenbrainz }}
-        </p>
+        <div aria-live="assertive" aria-atomic="true">
+          <p
+            v-if="errors.listenbrainz"
+            :id="listenbrainzErrorId"
+            role="alert"
+            class="text-sm text-error"
+            data-testid="listenbrainz-error"
+          >
+            {{ errors.listenbrainz }}
+          </p>
+        </div>
       </section>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import BaseToggle from '@/components/settings/BaseToggle.vue'
 import {
   clearScrobbleQueue,
@@ -458,6 +470,7 @@ import {
   type ScrobbleStatus,
 } from '@/api/settings'
 import { formatActionError } from '@/composables/useActionError'
+import { useFieldError } from '@/composables/useFieldError'
 import { confirmDestructive, useToast } from '@/composables/useToast'
 import { nextFormId } from '@/utils/formId'
 import { openExternal } from '@/utils/openExternal'
@@ -469,6 +482,8 @@ const toast = useToast()
 const lastfmApiKeyInputId = nextFormId('scrobble-lastfm-api-key')
 const lastfmApiSecretInputId = nextFormId('scrobble-lastfm-api-secret')
 const listenbrainzTokenInputId = nextFormId('scrobble-listenbrainz-token')
+const lastfmErrorId = nextFormId('scrobble-lastfm-error')
+const listenbrainzErrorId = nextFormId('scrobble-listenbrainz-error')
 
 const lastfmApiKeyInputRef = ref<HTMLInputElement | null>(null)
 const lastfmApiSecretInputRef = ref<HTMLInputElement | null>(null)
@@ -492,6 +507,28 @@ const busy = reactive<Record<ScrobbleProviderId, string | undefined>>({
 const errors = reactive<Record<ScrobbleProviderId, string | null>>({
   lastfm: null,
   listenbrainz: null,
+})
+const lastfmInvalidTarget = ref<'apiKey' | 'apiSecret' | 'both' | null>(null)
+const listenbrainzTokenInvalid = ref(false)
+
+watch(() => errors.lastfm, (value) => {
+  if (!value) lastfmInvalidTarget.value = null
+})
+watch(() => errors.listenbrainz, (value) => {
+  if (!value) listenbrainzTokenInvalid.value = false
+})
+
+const lastfmApiKeyField = useFieldError({
+  errorId: lastfmErrorId,
+  error: () => Boolean(errors.lastfm) && (lastfmInvalidTarget.value === 'apiKey' || lastfmInvalidTarget.value === 'both'),
+})
+const lastfmApiSecretField = useFieldError({
+  errorId: lastfmErrorId,
+  error: () => Boolean(errors.lastfm) && (lastfmInvalidTarget.value === 'apiSecret' || lastfmInvalidTarget.value === 'both'),
+})
+const listenbrainzTokenField = useFieldError({
+  errorId: listenbrainzErrorId,
+  error: () => Boolean(errors.listenbrainz) && listenbrainzTokenInvalid.value,
 })
 
 const canStartLastfmAuth = computed(
@@ -570,6 +607,7 @@ async function handleSaveLastfmApiKey() {
     lastfmApiKeyDraft.value = ''
     await refreshLastfmState()
   } catch (err) {
+    lastfmInvalidTarget.value = 'apiKey'
     errors.lastfm = formatActionError(err)
   } finally {
     busy.lastfm = undefined
@@ -586,6 +624,7 @@ async function handleSaveLastfmApiSecret() {
     lastfmApiSecretDraft.value = ''
     status.value = await getScrobbleStatus()
   } catch (err) {
+    lastfmInvalidTarget.value = 'apiSecret'
     errors.lastfm = formatActionError(err)
   } finally {
     busy.lastfm = undefined
@@ -602,6 +641,7 @@ async function handleStartLastfmAuth() {
       // Browser launch can fail in restricted environments; user can retry via button.
     })
   } catch (err) {
+    lastfmInvalidTarget.value = 'both'
     errors.lastfm = formatActionError(err)
   } finally {
     busy.lastfm = undefined
@@ -680,6 +720,7 @@ async function handleValidateListenBrainz() {
         : 'ListenBrainz scrobbling is now enabled.',
     )
   } catch (err) {
+    listenbrainzTokenInvalid.value = true
     errors.listenbrainz = formatActionError(err)
   } finally {
     busy.listenbrainz = undefined
