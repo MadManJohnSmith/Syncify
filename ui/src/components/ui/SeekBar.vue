@@ -133,7 +133,7 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .seek-bar:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: var(--focus-outline);
   outline-offset: 3px;
 }
 
@@ -166,4 +166,39 @@ function onKeydown(event: KeyboardEvent) {
 .seek-bar--thin:focus-visible::-moz-range-thumb { transform: scale(1); }
 .seek-bar:disabled::-webkit-slider-thumb { transform: scale(0); }
 .seek-bar:disabled::-moz-range-thumb { transform: scale(0); }
+
+@media (forced-colors: active) {
+  .seek-bar {
+    -webkit-appearance: auto;
+    appearance: auto;
+    height: auto;
+    background: none;
+    accent-color: Highlight;
+  }
+
+  .seek-bar:focus-visible {
+    outline: var(--focus-outline);
+    outline-offset: 3px;
+  }
+
+  .seek-bar::-webkit-slider-thumb {
+    -webkit-appearance: auto;
+    appearance: auto;
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .seek-bar::-moz-range-thumb {
+    background: Highlight;
+    border-color: Highlight;
+  }
+
+  .seek-bar--thin::-webkit-slider-thumb {
+    transform: scale(1);
+  }
+
+  .seek-bar--thin::-moz-range-thumb {
+    transform: scale(1);
+  }
+}
 </style>

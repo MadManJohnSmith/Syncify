@@ -434,9 +434,16 @@ describe('forced-colors support and native focus outline guardrails (WCAG 2.2 SC
   const mainCss = readFileSync(resolve(srcRoot, 'styles/main.css'), 'utf8')
   const tokensCss = readFileSync(resolve(srcRoot, 'styles/tokens.css'), 'utf8')
   const selectionCss = readFileSync(resolve(srcRoot, 'styles/selection.css'), 'utf8')
+  const filtersCss = readFileSync(resolve(srcRoot, 'styles/filters.css'), 'utf8')
   const baseToggleVue = readFileSync(resolve(srcRoot, 'components/settings/BaseToggle.vue'), 'utf8')
+  const progressBarVue = readFileSync(resolve(srcRoot, 'components/ui/ProgressBar.vue'), 'utf8')
+  const seekBarVue = readFileSync(resolve(srcRoot, 'components/ui/SeekBar.vue'), 'utf8')
+  const lyricsWaveformVue = readFileSync(resolve(srcRoot, 'components/lyrics/LyricsWaveformSlider.vue'), 'utf8')
+  const appSidebarVue = readFileSync(resolve(srcRoot, 'components/shell/AppSidebar.vue'), 'utf8')
+  const downloadsViewVue = readFileSync(resolve(srcRoot, 'views/DownloadsView.vue'), 'utf8')
+  const dashboardViewVue = readFileSync(resolve(srcRoot, 'views/DashboardView.vue'), 'utf8')
 
-  it('main.css defines @media (forced-colors: active) with 2px solid Highlight :focus-visible outline and 2px offset', () => {
+  it('main.css defines @media (forced-colors: active) with 2px solid Highlight :focus-visible outline, 2px offset, shared tokens, and active route fallback', () => {
     const forcedColorsMatch = mainCss.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
     expect(forcedColorsMatch, 'main.css must define @media (forced-colors: active)').not.toBeNull()
     const block = forcedColorsMatch![1]
@@ -444,6 +451,71 @@ describe('forced-colors support and native focus outline guardrails (WCAG 2.2 SC
     expect(focusRule, '@media (forced-colors: active) must define :focus-visible').not.toBeNull()
     expect(focusRule![1]).toMatch(/outline:\s*2px\s+solid\s+Highlight/)
     expect(focusRule![1]).toMatch(/outline-offset:\s*2px/)
+    expect(block).toMatch(/--forced-border:\s*ButtonBorder/)
+    expect(block).toMatch(/--forced-accent:\s*Highlight/)
+    expect(block).toMatch(/--forced-accent-text:\s*HighlightText/)
+    expect(block).toMatch(/\[aria-current="page"\]\s*\{[^}]*border-color:\s*Highlight/)
+  })
+
+  it('ProgressBar.vue defines Forced Colors ButtonBorder track and Highlight fill with forced-color-adjust: none', () => {
+    const forcedColorsMatch = progressBarVue.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'ProgressBar.vue must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/\.progress-track\s*\{[^}]*border:\s*1px\s+solid\s+ButtonBorder/)
+    expect(block).toMatch(/\.progress-fill[\s\S]*?forced-color-adjust:\s*none/)
+    expect(block).toMatch(/\.progress-fill[\s\S]*?background:\s*Highlight/)
+  })
+
+  it('DownloadsView.vue and DashboardView.vue use shared ProgressBar instead of ad-hoc role="progressbar" elements', () => {
+    expect(downloadsViewVue).toMatch(/<ProgressBar\b/)
+    expect(downloadsViewVue).not.toMatch(/role="progressbar"/)
+    expect(dashboardViewVue).toMatch(/<ProgressBar\b/)
+    expect(dashboardViewVue).not.toMatch(/role="progressbar"/)
+  })
+
+  it('SeekBar.vue restores native slider appearance with Highlight accent and keeps thin thumb visible in Forced Colors', () => {
+    const forcedColorsMatch = seekBarVue.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'SeekBar.vue must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/appearance:\s*auto/)
+    expect(block).toMatch(/accent-color:\s*Highlight/)
+    expect(block).toMatch(/\.seek-bar--thin::-webkit-slider-thumb\s*\{[^}]*transform:\s*scale\(1\)/)
+    expect(block).toMatch(/\.seek-bar--thin::-moz-range-thumb\s*\{[^}]*transform:\s*scale\(1\)/)
+    expect(seekBarVue).toMatch(/\.seek-bar:focus-visible\s*\{[^}]*outline:\s*var\(--focus-outline\)/)
+  })
+
+  it('LyricsWaveformSlider.vue renders ButtonBorder container, CanvasText markers, Highlight playhead and focus outline in Forced Colors', () => {
+    const forcedColorsMatch = lyricsWaveformVue.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'LyricsWaveformSlider.vue must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/\.waveform-display\s*\{[^}]*border:\s*1px\s+solid\s+ButtonBorder/)
+    expect(block).toMatch(/\.waveform-display:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+Highlight/)
+    expect(block).toMatch(/\.waveform-marker\s*\{[^}]*border-inline-start:\s*2px\s+solid\s+CanvasText/)
+    expect(block).toMatch(/\.waveform-playhead\s*\{[^}]*border-inline-start:\s*2px\s+solid\s+Highlight/)
+  })
+
+  it('filters.css defines Forced Colors rules for active pills/chips, native select arrows, and active view tabs', () => {
+    const forcedColorsMatch = filtersCss.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'filters.css must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/\.filter-pill\.is-on[\s\S]*?forced-color-adjust:\s*none/)
+    expect(block).toMatch(/\.filter-pill\.is-on[\s\S]*?background:\s*Highlight/)
+    expect(block).toMatch(/\.filter-pill\.is-on[\s\S]*?color:\s*HighlightText/)
+    expect(block).toMatch(/select\.filter-field\s*\{[^}]*appearance:\s*auto/)
+    expect(block).toMatch(/select\.filter-field\s*\{[^}]*background-image:\s*none/)
+    expect(block).toMatch(/\.view-tab\[aria-current="page"\][\s\S]*?border-color:\s*Highlight/)
+    expect(block).toMatch(/\.view-tab\[aria-current="page"\]::before[\s\S]*?background:\s*Highlight/)
+  })
+
+  it('AppSidebar.vue uses real CSS borders and Forced Colors Highlight border + left bar for active route links', () => {
+    expect(appSidebarVue).not.toMatch(/ring-1\s+ring-inset/)
+    expect(appSidebarVue).toMatch(/border-transparent/)
+    expect(appSidebarVue).toMatch(/border-line-strong/)
+    const forcedColorsMatch = appSidebarVue.match(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/)
+    expect(forcedColorsMatch, 'AppSidebar.vue must define @media (forced-colors: active)').not.toBeNull()
+    const block = forcedColorsMatch![1]
+    expect(block).toMatch(/\.sidebar-nav-link\[aria-current="page"\]\s*\{[^}]*border-color:\s*Highlight/)
+    expect(block).toMatch(/\.sidebar-nav-link\[aria-current="page"\]::before\s*\{[\s\S]*?border-inline-start:\s*3px\s+solid\s+Highlight/)
   })
 
   it('tokens.css @utility focus-ring uses native outline tokens instead of outline: none', () => {

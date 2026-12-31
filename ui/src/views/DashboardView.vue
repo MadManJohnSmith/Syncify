@@ -270,17 +270,12 @@
               <span v-if="diskUsedPercent !== null" class="text-xs tabular-nums text-ink-2 truncate">{{ diskUsedPercent }}%</span>
             </div>
             <div class="space-y-1">
-              <div
+              <ProgressBar
                 v-if="diskUsedPercent !== null"
-                class="h-1 rounded-full bg-elevated overflow-hidden"
-                role="progressbar"
-                aria-label="Disk used by the library"
-                :aria-valuenow="diskUsedPercent"
-                aria-valuemin="0"
-                aria-valuemax="100"
-              >
-                <div class="h-full rounded-full bg-accent" :style="{ width: `${diskUsedPercent}%` }"></div>
-              </div>
+                size="xs"
+                :value="diskUsedPercent"
+                label="Disk used by the library"
+              />
               <p class="tp-kpi-foot">{{ freeSpaceLabel }}</p>
             </div>
           </button>
@@ -359,16 +354,11 @@
               <span v-if="(queueStats?.failed ?? 0) > 0" class="text-xs font-medium text-error truncate" data-testid="kpi-queue-failed">{{ queueStats?.failed }} failed</span>
             </div>
             <div class="space-y-1">
-              <div
-                class="h-1 rounded-full bg-elevated overflow-hidden"
-                role="progressbar"
-                aria-label="Queue completed"
-                :aria-valuenow="queueDonePercent"
-                aria-valuemin="0"
-                aria-valuemax="100"
-              >
-                <div class="h-full rounded-full bg-accent" :style="{ width: `${queueDonePercent}%` }"></div>
-              </div>
+              <ProgressBar
+                size="xs"
+                :value="queueDonePercent"
+                label="Queue completed"
+              />
               <p class="tp-kpi-foot">{{ (queueStats?.downloading ?? 0).toLocaleString() }} downloading · {{ (queueStats?.queued ?? 0).toLocaleString() }} queued</p>
             </div>
           </button>
@@ -846,6 +836,7 @@ import { formatBytes } from '@/utils/downloadRow'
 import { formatRelativeTime, parseSqliteUtc } from '@/utils/statusTelemetry'
 import ContinueListeningProgress from '@/components/ContinueListeningProgress.vue'
 import PageHeader from '@/components/ui/PageHeader.vue'
+import ProgressBar from '@/components/ui/ProgressBar.vue'
 import ScrollRegion from '@/components/ui/ScrollRegion.vue'
 import { ICONS } from '@/design/icons'
 // FE-PERF-01: nombre explícito — el `include` de <KeepAlive> (App.vue /

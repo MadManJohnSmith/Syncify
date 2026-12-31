@@ -69,11 +69,11 @@
               :title="collapsed ? item.label : undefined"
               :aria-label="collapsed ? item.label : undefined"
               :class="[
-                'flex items-center gap-3 rounded-lg text-[13px] transition-colors',
+                'sidebar-nav-link relative flex items-center gap-3 rounded-lg text-[13px] border transition-colors',
                 collapsed ? 'justify-center w-10 h-10' : 'px-(--density-nav-pad-x) py-(--density-nav-pad-y)',
                 isItemActive(item, routePath)
-                  ? 'bg-accent-soft text-ink font-semibold ring-1 ring-inset ring-line-strong'
-                  : 'text-ink-2 font-medium hover:bg-surface hover:text-ink',
+                  ? 'bg-accent-soft text-ink font-semibold border-line-strong'
+                  : 'border-transparent text-ink-2 font-medium hover:bg-surface hover:text-ink',
               ]"
             >
               <AppIcon
@@ -112,3 +112,25 @@ const emit = defineEmits<{
   (e: 'open-player'): void
 }>()
 </script>
+
+<style scoped>
+@media (forced-colors: active) {
+  .sidebar-nav-link {
+    border-color: Canvas;
+  }
+
+  .sidebar-nav-link[aria-current="page"] {
+    border-color: Highlight;
+  }
+
+  .sidebar-nav-link[aria-current="page"]::before {
+    content: '';
+    position: absolute;
+    inset-block: 4px;
+    inset-inline-start: 0;
+    border-inline-start: 3px solid Highlight;
+    border-radius: 9999px;
+    pointer-events: none;
+  }
+}
+</style>

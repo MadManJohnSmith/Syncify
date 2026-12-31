@@ -19,11 +19,11 @@
     <div
       v-for="(t, i) in markedTimestamps"
       :key="'m' + i"
-      class="absolute bottom-6 w-0.5 h-4 bg-accent pointer-events-none"
+      class="waveform-marker absolute bottom-6 w-0.5 h-4 bg-accent pointer-events-none"
       :style="{ left: linePct(t) + '%' }"
     ></div>
     <!-- Playhead -->
-    <div class="absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(currentPosition) + '%' }"></div>
+    <div class="waveform-playhead absolute top-0 bottom-6 w-0.5 bg-accent pointer-events-none" :style="{ left: linePct(currentPosition) + '%' }"></div>
     <!-- Time ruler -->
     <div class="absolute bottom-0 left-0 right-0 h-6 flex items-center px-4 pointer-events-none">
       <span v-for="t in waveRulerTicks" :key="t" class="flex-1 text-center text-label-sm text-ink-2 tabular-nums">{{ formatClock(t) }}</span>
@@ -90,3 +90,24 @@ function handleWaveformKeydown(e: KeyboardEvent) {
   }
 }
 </script>
+
+<style scoped>
+@media (forced-colors: active) {
+  .waveform-display {
+    border: 1px solid ButtonBorder;
+  }
+
+  .waveform-display:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .waveform-marker {
+    border-inline-start: 2px solid CanvasText;
+  }
+
+  .waveform-playhead {
+    border-inline-start: 2px solid Highlight;
+  }
+}
+</style>
