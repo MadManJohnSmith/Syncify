@@ -199,9 +199,9 @@ RUNTIME_INTERPRETER = {
     "windows": Path("python.exe"),
 }
 
-# Canonical import smoke of the packaged runtime: the SAME nine modules on both
+# Canonical import smoke of the packaged runtime: the SAME eight modules on both
 # platforms (Windows used to verify only six and silently shipped without
-# aiohttp, yaml or musicbrainzngs). The builds consume this list through
+# aiohttp or yaml). The builds consume this list through
 # `install-runtime` / `smoke-imports`; nothing else keeps its own copy.
 CANONICAL_SMOKE_IMPORTS = (
     "spotipy",
@@ -212,7 +212,6 @@ CANONICAL_SMOKE_IMPORTS = (
     "yarl",
     "aiohttp",
     "yaml",
-    "musicbrainzngs",
 )
 
 # Environment variables stripped from every subprocess install-runtime spawns

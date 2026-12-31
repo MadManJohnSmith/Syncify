@@ -3,10 +3,8 @@
 Test Suite: Services Imports and Instantiation Hygiene (TASK-46)
 
 Verifies:
-1. All critical service dependencies (such as musicbrainzngs)
-   are declared in requirements.txt.
-2. Clean imports of core Python services: deezer_service, soundcloud_service,
-   musicbrainz_matcher.
+1. All critical service dependencies are declared in requirements.txt.
+2. Clean imports of core Python services: deezer_service, soundcloud_service.
 3. Safe baseline instantiation without TypeError or ModuleNotFoundError.
 4. Full compliance of SoundCloudService and DeezerService with the MusicService ABC contract.
 5. Defensive fallbacks when optional libraries or tokens are not present.
