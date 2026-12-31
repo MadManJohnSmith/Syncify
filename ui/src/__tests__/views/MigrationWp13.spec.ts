@@ -161,9 +161,37 @@ describe('Migrate WP-13', () => {
     await flushPromises()
 
     const banner = byTestId(wrapper, 'in-flight-migration-banner').text()
-    expect(banner).toMatch(/tidal → qobuz/)
+    expect(banner).toMatch(/Tidal → Qobuz/)
     expect(banner).toMatch(/4 \/ 10 items/)
     expect(banner).toMatch(/12\.0 items\/min/)
+  })
+
+  it('formats service slugs such as apple_music as display names in recent dropdown, banner, and history table', async () => {
+    backend({
+      get_migration_history: () => [
+        job({ id: 'job-am-run', status: 'running', source_service: 'spotify', destination_service: 'apple_music' }),
+        job({ id: 'job-am-done', status: 'completed', source_service: 'apple_music', destination_service: 'qobuz' }),
+      ],
+    })
+    const wrapper = await mountView()
+
+    // In-flight banner formats apple_music as Apple Music
+    const bannerText = byTestId(wrapper, 'in-flight-migration-banner').text()
+    expect(bannerText).toMatch(/Spotify → Apple Music/)
+    expect(bannerText).not.toMatch(/apple_music/)
+
+    // Migration History table formats apple_music as Apple Music
+    const historyText = wrapper.find('.migration-history').text()
+    expect(historyText).toMatch(/Spotify → Apple Music/)
+    expect(historyText).toMatch(/Apple Music → Qobuz/)
+    expect(historyText).not.toMatch(/apple_music/)
+
+    // Recent migrations dropdown formats apple_music as Apple Music
+    await click(wrapper, 'Recent migrations')
+    const pageTopText = wrapper.find('.page-top').text()
+    expect(pageTopText).toMatch(/Spotify → Apple Music/)
+    expect(pageTopText).toMatch(/Apple Music → Qobuz/)
+    expect(pageTopText).not.toMatch(/apple_music/)
   })
 
   it('M-20: presets and navigation are locked while a job writes', async () => {
@@ -226,26 +254,35 @@ describe('Migrate WP-13', () => {
     expect(byTestId(wrapper, 'details-show-more').exists()).toBe(true)
   })
 
-  it('M-24: Next waits for the preflight and a cancelled check can be restarted', async () => {
+  it('M-24: Next waits for inline preflight and a blocked preflight can be re-checked', async () => {
     let answer: (report: unknown) => void = () => {}
     const calls = backend({ preflight_migration: () => new Promise(resolve => { answer = resolve }) })
     const wrapper = await mountView()
     await openPreviewStep(wrapper)
     const next = () => wrapper.findAll('button').find(b => b.text().includes('Next'))!
 
-    expect(next().attributes('disabled')).toBeDefined()
-    await byTestId(wrapper, 'preview-cancel').trigger('click')
-    await flushPromises()
-    answer(readyReport)
-    await flushPromises()
+    expect(byTestId(wrapper, 'preview-preflight-checking').exists()).toBe(true)
     expect(next().attributes('disabled')).toBeDefined()
 
-    await byTestId(wrapper, 'preview-restart').trigger('click')
+    answer({
+      schema_version: 113,
+      ready: false,
+      schema_issues: [],
+      source_issues: [{ check: 'credentials', message: 'token expired' }],
+      destinations: [],
+    })
+    await flushPromises()
+    expect(byTestId(wrapper, 'preview-preflight-blocked').exists()).toBe(true)
+    expect(next().attributes('disabled')).toBeDefined()
+
+    await byTestId(wrapper, 'preview-retry-preflight').trigger('click')
     await flushPromises()
     answer(readyReport)
     await flushPromises()
+    expect(byTestId(wrapper, 'preview-preflight-ready').exists()).toBe(true)
     expect(next().attributes('disabled')).toBeUndefined()
     expect(calls.filter(c => c.cmd === 'preflight_migration')).toHaveLength(2)
+    expect(calls.some(c => c.cmd === 'preview_migration_page')).toBe(false)
   })
 
   it('M-15: Cancel comparison cancels the dry run that is in flight', async () => {
@@ -399,7 +436,7 @@ describe('Migrate WP-13', () => {
     expect(byTestId(wrapper, 'details-show-more').exists()).toBe(false)
   })
 
-  it('Review panel shows SQL tab counts, loads 25-row pages, switches filters, and refreshes bounded pages on manual match', async () => {
+  it('Repeat route links to the last run details modal instead of rendering historical rows inline in Step 3', async () => {
     const allItems = Array.from({ length: 30 }, (_, n) => ({
       ...skippedItem,
       id: n + 1,
@@ -411,6 +448,7 @@ describe('Migrate WP-13', () => {
     let matchedManually = false
     const calls = backend({
       get_migration_history: () => [job({ total_items: 30, completed_items: 25, failed_items: 2, skipped_items: 3 })],
+      get_migration_details: () => job({ total_items: 30, completed_items: 25, failed_items: 2, skipped_items: 3 }),
       get_migration_item_summary: () => ({
         total: 30,
         matched: matchedManually ? 26 : 25,
@@ -421,7 +459,7 @@ describe('Migrate WP-13', () => {
       }),
       get_migration_items_page: (args) => {
         const filter = String(args?.filter ?? 'all')
-        const limit = Number(args?.limit ?? 25)
+        const limit = Number(args?.limit ?? 100)
         const offset = Number(args?.offset ?? 0)
         const current = allItems.map(item =>
           matchedManually && item.id === 3
@@ -448,25 +486,19 @@ describe('Migrate WP-13', () => {
     const wrapper = await mountView()
     await openPreviewStep(wrapper)
 
-    // Initial load fetches summary + 25-row 'all' page (never unbounded)
+    // Step 3 never embeds historical review rows inline
+    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(0)
+    expect(calls.some(c => c.cmd === 'get_migration_items_page')).toBe(false)
     expect(calls.some(c => c.cmd === 'get_migration_items_by_status')).toBe(false)
-    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(25)
-    expect(wrapper.text()).toMatch(/All\s*\(30\)/)
-    expect(wrapper.text()).toMatch(/Matched\s*\(25\)/)
-    expect(wrapper.text()).toMatch(/Needs Review\s*\(2\)/)
-    expect(wrapper.text()).toMatch(/Not Found\s*\(3\)/)
 
-    // Show more loads the remaining 5 items with offset=25, limit=25
-    await click(wrapper, 'Show more (5 remaining)')
-    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(30)
-    expect(calls.some(c => c.cmd === 'get_migration_items_page' && c.args?.offset === 25 && c.args?.limit === 25)).toBe(true)
+    // Clicking "View last run" opens the existing history details modal
+    await byTestId(wrapper, 'view-last-run-link').trigger('click')
+    await flushPromises()
+    expect(calls.filter(c => c.cmd === 'get_migration_item_summary')).toHaveLength(1)
 
-    // Switching to Not Found tab queries filter='skipped'
-    await click(wrapper, 'Not Found')
-    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(3)
+    await click(wrapper, 'Skipped Tracks (3)')
     expect(calls.some(c => c.cmd === 'get_migration_items_page' && c.args?.filter === 'skipped')).toBe(true)
 
-    // Saving a manual match refreshes summary + bounded skipped page without calling get_migration_items_by_status
     await click(wrapper, 'Search Manually')
     await byTestId(wrapper, 'manual-match-search-btn').trigger('click')
     await flushPromises()
@@ -474,8 +506,6 @@ describe('Migrate WP-13', () => {
     await flushPromises()
 
     expect(calls.some(c => c.cmd === 'get_migration_items_by_status')).toBe(false)
-    expect(wrapper.text()).toMatch(/Matched\s*\(26\)/)
-    expect(wrapper.text()).toMatch(/Not Found\s*\(2\)/)
-    expect(wrapper.findAll('[data-testid="review-item-row"]')).toHaveLength(2)
+    expect(wrapper.text()).toMatch(/Skipped Tracks \(2\)/)
   })
 })

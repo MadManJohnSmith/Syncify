@@ -400,10 +400,18 @@ describe('MigrationView wizard — real state only (post-audit 3.2)', () => {
     await flushPromises()
     await goToPreviewStep(wrapper)
 
-    // Real review row from the last migration on this route
-    const row = wrapper.find('[data-testid="review-item-row"]')
-    expect(row.exists()).toBe(true)
-    expect(row.text()).toContain('Unknown Track')
+    // Repeat route links to the last run details modal instead of embedding historical rows in Step 3
+    expect(wrapper.find('[data-testid="review-item-row"]').exists()).toBe(false)
+    const lastRunLink = wrapper.find('[data-testid="view-last-run-link"]')
+    expect(lastRunLink.exists()).toBe(true)
+    await lastRunLink.trigger('click')
+    await flushPromises()
+
+    const skippedToggle = wrapper.findAll('button').find(b => b.text().includes('Skipped Tracks'))
+    expect(skippedToggle, 'Skipped Tracks toggle button should exist').toBeTruthy()
+    await skippedToggle!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toMatch(/Unknown Track/)
 
     await clickButtonByText(wrapper, 'Search Manually')
     const modal = wrapper.find('[data-testid="manual-match-modal"]')
