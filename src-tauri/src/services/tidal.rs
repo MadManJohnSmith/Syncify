@@ -2100,9 +2100,11 @@ impl TidalClient {
             );
         }
 
-        loop {
-            // S187: warn-and-continue on transient page failures (never silent).
-            let page = match self.get_playlists_with_retry(offset, limit).await {
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                // S187: warn-and-continue on transient page failures (never silent).
+                let page = match self.get_playlists_with_retry(offset, limit).await {
                 Ok(p) => p,
                 Err(e) => {
                     if !crate::services::http_retry::is_transient_error_message(&e) {
@@ -2457,14 +2459,15 @@ impl TidalClient {
                     );
                 }
 
-                // #398: cierra la expansión de esta playlist para que la
-                // importación manual también alimente las canónicas.
-                crate::services::playlist_canonical::finish_playlist_expansion(
+                // #398: cierra la expansión de esta playlist y difiere la
+                // canonicalización a una sola pasada por lotes al terminar.
+                crate::services::playlist_canonical::finish_playlist_expansion_deferred(
                     db,
                     playlist_db_id,
                     expansion_failed,
                 )
                 .await;
+                deferred_playlists += 1;
             }
 
             // S187: advance by the REAL page length; short pages mid-list continue.
@@ -2477,6 +2480,15 @@ impl TidalClient {
                 break;
             }
         }
+            Ok(())
+        }
+        .await;
+
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
 
         tracing::info!(
             "Tidal: Playlist import complete. Processed {} playlists.",

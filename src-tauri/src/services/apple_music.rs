@@ -950,8 +950,10 @@ impl AppleMusicClient {
         let mut entities = 0;
         let service_id = self.get_service_id(db, "apple_music").await?;
 
-        loop {
-            let page = self.get_library_playlists(offset, limit).await?;
+        let mut deferred_playlists = 0usize;
+        let loop_result: Result<(), String> = async {
+            loop {
+                let page = self.get_library_playlists(offset, limit).await?;
             if reported_total.is_none() {
                 reported_total = page.meta.as_ref().and_then(|m| m.total);
             }
@@ -1220,13 +1222,14 @@ impl AppleMusicClient {
                 }
 
                 // #398: la relación de la playlist ya se recorrió entera; se
-                // certifica su total declarado y se recalcula su canónica.
-                crate::services::playlist_canonical::finish_playlist_expansion(
+                // certifica su total declarado y se difiere la canónica al lote.
+                crate::services::playlist_canonical::finish_playlist_expansion_deferred(
                     db,
                     playlist_db_id,
                     false,
                 )
                 .await;
+                deferred_playlists += 1;
 
                 on_progress(AppleMusicEntityProgress {
                     entities_seen: entities.max(0) as u64,
@@ -1248,6 +1251,15 @@ impl AppleMusicClient {
                 None => break,
             }
         }
+            Ok(())
+        }
+        .await;
+
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
+        }
+        loop_result?;
 
         Ok(AppleMusicEntityImport {
             imported,

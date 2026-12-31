@@ -164,32 +164,12 @@ pub(crate) async fn reconcile_name_group(
         }
     }
 
+    if qualifying.is_empty() {
+        return Ok(Vec::new());
+    }
+
     for ((low, high), overlap) in &qualifying {
-        sqlx::query(
-            r#"
-            INSERT INTO playlist_duplicate_reviews
-                (playlist_low_id, playlist_high_id, normalized_name, shared_tracks, union_tracks)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(playlist_low_id, playlist_high_id) DO UPDATE SET
-                normalized_name = excluded.normalized_name,
-                shared_tracks = excluded.shared_tracks,
-                union_tracks = excluded.union_tracks,
-                updated_at = CASE
-                    WHEN playlist_duplicate_reviews.shared_tracks != excluded.shared_tracks
-                      OR playlist_duplicate_reviews.union_tracks != excluded.union_tracks
-                    THEN CURRENT_TIMESTAMP
-                    ELSE playlist_duplicate_reviews.updated_at
-                END
-            "#,
-        )
-        .bind(low)
-        .bind(high)
-        .bind(normalized_name)
-        .bind(overlap.shared as i64)
-        .bind(overlap.union as i64)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| format!("Failed to record playlist duplicate review: {e}"))?;
+        upsert_review(&mut *conn, *low, *high, normalized_name, overlap).await?;
     }
 
     let merged: Vec<(i64, i64)> = sqlx::query_as(
@@ -207,6 +187,109 @@ pub(crate) async fn reconcile_name_group(
         .into_iter()
         .filter(|pair| qualifying.contains_key(pair))
         .collect())
+}
+
+/// Reconcilia todos los grupos de nombre en una sola pasada de lote.
+///
+/// - Calcula los pares que cumplen Jaccard >= 90 % una vez por grupo de nombre.
+/// - Lee las revisiones existentes en una sola consulta, retira las `possible_duplicate`
+///   obsoletas (incluidas playlists renombradas, borradas, vacías o incompletas) y
+///   conserva intactas las decisiones del usuario (`merged` / `dismissed`).
+/// - Devuelve, por cada `normalized_name`, los pares `merged` vigentes ordenados por
+///   `(playlist_low_id, playlist_high_id)`.
+pub(crate) async fn reconcile_all_name_groups(
+    conn: &mut SqliteConnection,
+    groups: &BTreeMap<String, Vec<NameGroupMember<'_>>>,
+) -> Result<BTreeMap<String, Vec<(i64, i64)>>, String> {
+    let mut all_qualifying: BTreeMap<(i64, i64), (&str, TrackSetOverlap)> = BTreeMap::new();
+    for (normalized_name, members) in groups {
+        if members.len() < 2 {
+            continue;
+        }
+        for (index, left) in members.iter().enumerate() {
+            for right in &members[index + 1..] {
+                if left.content_hash == right.content_hash {
+                    continue;
+                }
+                let (low, high) = if left.playlist_id < right.playlist_id {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                let overlap = track_set_overlap(low.track_ids, high.track_ids);
+                if overlap.is_near_duplicate() {
+                    all_qualifying.insert(
+                        (low.playlist_id, high.playlist_id),
+                        (normalized_name.as_str(), overlap),
+                    );
+                }
+            }
+        }
+    }
+
+    let existing: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+        "SELECT id, playlist_low_id, playlist_high_id, status
+         FROM playlist_duplicate_reviews
+         ORDER BY playlist_low_id, playlist_high_id",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|e| format!("Failed to read playlist duplicate reviews: {e}"))?;
+
+    let mut merged_by_name: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+    for (review_id, low, high, status) in existing {
+        if let Some((group_name, _)) = all_qualifying.get(&(low, high)) {
+            if status == DUPLICATE_STATUS_MERGED {
+                merged_by_name
+                    .entry((*group_name).to_string())
+                    .or_default()
+                    .push((low, high));
+            }
+        } else if status == DUPLICATE_STATUS_POSSIBLE {
+            delete_review(&mut *conn, review_id).await?;
+        }
+    }
+
+    for ((low, high), (normalized_name, overlap)) in &all_qualifying {
+        upsert_review(&mut *conn, *low, *high, normalized_name, overlap).await?;
+    }
+
+    Ok(merged_by_name)
+}
+
+async fn upsert_review(
+    conn: &mut SqliteConnection,
+    low: i64,
+    high: i64,
+    normalized_name: &str,
+    overlap: &TrackSetOverlap,
+) -> Result<(), String> {
+    sqlx::query(
+        r#"
+        INSERT INTO playlist_duplicate_reviews
+            (playlist_low_id, playlist_high_id, normalized_name, shared_tracks, union_tracks)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(playlist_low_id, playlist_high_id) DO UPDATE SET
+            normalized_name = excluded.normalized_name,
+            shared_tracks = excluded.shared_tracks,
+            union_tracks = excluded.union_tracks,
+            updated_at = CASE
+                WHEN playlist_duplicate_reviews.shared_tracks != excluded.shared_tracks
+                  OR playlist_duplicate_reviews.union_tracks != excluded.union_tracks
+                THEN CURRENT_TIMESTAMP
+                ELSE playlist_duplicate_reviews.updated_at
+            END
+        "#,
+    )
+    .bind(low)
+    .bind(high)
+    .bind(normalized_name)
+    .bind(overlap.shared as i64)
+    .bind(overlap.union as i64)
+    .execute(conn)
+    .await
+    .map_err(|e| format!("Failed to record playlist duplicate review: {e}"))?;
+    Ok(())
 }
 
 /// Retira los pares pendientes de una playlist que ya no pertenece a ningún

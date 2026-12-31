@@ -1443,6 +1443,7 @@ impl QobuzClient {
 
         let mut imported = 0;
         let mut skipped = 0;
+        let mut deferred_playlists = 0usize;
 
         for playlist in response.playlists.items {
             tracing::debug!(
@@ -1628,14 +1629,15 @@ impl QobuzClient {
                         }
                     }
 
-                    // #398: cierra la expansión para que la importación manual de
-                    // playlists también alimente las canónicas.
-                    crate::services::playlist_canonical::finish_playlist_expansion(
+                    // #398: cierra la expansión y difiere la canonicalización a
+                    // una sola pasada por lotes al terminar el bucle.
+                    crate::services::playlist_canonical::finish_playlist_expansion_deferred(
                         db,
                         pid,
                         expansion_failed,
                     )
                     .await;
+                    deferred_playlists += 1;
                 }
                 Ok(None) => {
                     // PL01 (#154): tombstone del usuario; el sync no la recrea.
@@ -1662,6 +1664,11 @@ impl QobuzClient {
                     "message": format!("Importing: {}", playlist.name)
                 }),
             );
+        }
+
+        if deferred_playlists > 0 {
+            crate::services::playlist_canonical::finalize_deferred_playlist_canonicalization(db)
+                .await;
         }
 
         // Emit complete
