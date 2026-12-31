@@ -1584,7 +1584,7 @@ import { settingsApi } from '@/api/settings'
 import { toolsApi } from '@/api/tools'
 import { TauriEvents } from '@/api/tauri'
 import { useEnrichmentProgress } from '@/composables/useEnrichmentProgress'
-import { useRouteQuery } from '@/composables/useRouteQuery'
+import { useTrackDeepLink } from '@/composables/useTrackDeepLink'
 import { useToast } from '@/composables/useToast'
 import {
   normalizeNumber,
@@ -1702,6 +1702,7 @@ const isRefreshing = ref(false)
 let loadTracksSeq = 0
 /** PL-11: the row being edited survives a refresh that no longer returns it. */
 const heldTrack = ref<MetadataTrack | null>(null)
+let preserveHeldOnNextLoad = false
 const isSaving = ref(false)
 const isEnriching = ref(false)
 let unlistenBg: UnlistenFn | null = null
@@ -1987,6 +1988,8 @@ async function fetchMetadataPage(offset: number, limit: number): Promise<Browser
 async function loadTracks(isRefresh = false) {
   if (!isMounted) return
   const seq = ++loadTracksSeq
+  const preserveHeld = isRefresh || preserveHeldOnNextLoad
+  preserveHeldOnNextLoad = false
 
   if (isRefresh && currentTrack.value) heldTrack.value = currentTrack.value
   if (isRefresh && tracks.value.length > 0) {
@@ -2003,10 +2006,10 @@ async function loadTracks(isRefresh = false) {
     // con éxito: en fallo, el composable conserva las filas y su selección).
     if (browser.loadError.value === null) {
       const liveIds = tracks.value.map(t => t.id)
-      const editing = isRefresh ? heldTrack.value : null
+      const editing = preserveHeld ? heldTrack.value : null
       if (editing && !liveIds.includes(editing.id)) {
         liveIds.push(editing.id)
-        void refreshHeldTrack(editing.id)
+        if (isRefresh) void refreshHeldTrack(editing.id)
       }
       browser.selection.preserve(liveIds)
     }
@@ -2246,37 +2249,6 @@ function onContextMenuKeydown(event: KeyboardEvent) {
 }
 
 let initialMetadataLoad: Promise<void> | null = null
-let trackLookupToken = 0
-
-// #24 (pruebas v0.6.6): «Show metadata» abre esta vista con ?trackId. La
-// pista puede no estar en la primera página: se siguen pidiendo páginas
-// hasta encontrarla (con tope), y entonces se selecciona y se trae a la vista.
-async function applyTrackIdQuery(rawTrackId: string) {
-  const targetId = Number(rawTrackId)
-  if (!Number.isFinite(targetId) || targetId <= 0) return
-
-  const token = ++trackLookupToken
-  if (initialMetadataLoad) {
-    await initialMetadataLoad
-  }
-  if (!isMounted || token !== trackLookupToken) return
-
-  let found = tracks.value.find(t => t.id === targetId)
-  for (let page = 0; !found && browser.hasMore.value && page < 80 && isMounted && token === trackLookupToken; page++) {
-    await browser.loadMore()
-    if (!isMounted || token !== trackLookupToken) return
-    found = tracks.value.find(t => t.id === targetId)
-  }
-  if (found && isMounted && token === trackLookupToken) {
-    if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
-      filterType.value = 'all'
-    }
-    selectTrack(found)
-    await nextTick()
-    if (!isMounted || token !== trackLookupToken) return
-    scrollToTrack(targetId)
-  }
-}
 
 // Initialize on mount
 onMounted(async () => {
@@ -2339,6 +2311,14 @@ function clearSearchAndFilters() {
 // Filtered tracks
 const filteredTracks = computed(() => {
   let result = [...tracks.value]
+  const held = heldTrack.value
+  if (
+    held
+    && selectedTracks.value.includes(held.id)
+    && !result.some(t => t.id === held.id)
+  ) {
+    result.push(held)
+  }
 
   // X-09: the server already searched (accents, genre, ISRC, several fields).
   // Only «Missing metadata» comes from an endpoint that takes no text.
@@ -3162,7 +3142,36 @@ watch(() => route?.query?.filter, (newFilter) => {
   }
 })
 
-useRouteQuery('trackId', applyTrackIdQuery)
+useTrackDeepLink<MetadataTrack>({
+  waitForInitialLoad: () => initialMetadataLoad,
+  findLoaded: (targetId) =>
+    tracks.value.find(t => t.id === targetId)
+    ?? (heldTrack.value?.id === targetId ? heldTrack.value : undefined),
+  mapTrack: mapToMetadataTrack,
+  onResolved: async (found, { targetId, fromDetail, isCurrent }) => {
+    const prevHeld = heldTrack.value
+    if (fromDetail) {
+      heldTrack.value = found
+    }
+    const switched = await selectTrack(found)
+    if (!switched || !isCurrent()) {
+      if (fromDetail && heldTrack.value?.id === targetId) {
+        heldTrack.value = prevHeld
+      }
+      return
+    }
+    if (filterType.value !== 'all' && !filteredTracks.value.some(t => t.id === targetId)) {
+      const wasServerSide = filterType.value === 'missing' || METADATA_ISSUE_FILTERS[filterType.value] !== undefined
+      if (wasServerSide && fromDetail) {
+        preserveHeldOnNextLoad = true
+      }
+      filterType.value = 'all'
+    }
+    await nextTick()
+    if (!isCurrent()) return
+    scrollToTrack(targetId)
+  },
+})
 
 // Batch fields
 const batchFields = reactive({
@@ -3187,6 +3196,9 @@ async function selectTrack(track: MetadataTrack): Promise<boolean> {
     if (!confirmed) return false
   }
   browser.selection.selectOnly(track.id)
+  if (heldTrack.value && heldTrack.value.id !== track.id) {
+    heldTrack.value = null
+  }
   narrowDetailOpen.value = true
   return true
 }
@@ -3230,6 +3242,7 @@ async function clearSelection() {
     if (!confirmed) return
   }
   browser.selection.clear()
+  heldTrack.value = null
   formTrackId.value = null
   narrowDetailOpen.value = false
 }
