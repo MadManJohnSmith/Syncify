@@ -29,9 +29,63 @@ if [[ -z "${DISPLAY:-}" ]]; then
   echo "ERROR: DISPLAY no está definido: la medición es en la ventana real, no headless." >&2
   exit 1
 fi
-if pgrep -f 'syncify-tauri|vite' >/dev/null 2>&1; then
-  echo "ERROR: hay una instancia de Syncify o vite corriendo; ciérrala antes de medir." >&2
-  pgrep -af 'syncify-tauri|vite' >&2
+TARGET_DIR="${TARGET_DIR%/}"
+CANON_TARGET_DIR="$TARGET_DIR"
+if [[ -d "$TARGET_DIR" ]]; then
+  CANON_TARGET_DIR="$(cd "$TARGET_DIR" && pwd -P)"
+  CANON_TARGET_DIR="${CANON_TARGET_DIR%/}"
+fi
+
+check_port_5173_conflict() {
+  local listeners=""
+  if command -v ss >/dev/null 2>&1; then
+    listeners="$(ss -ltnH 'sport = :5173' 2>/dev/null || true)"
+  elif command -v lsof >/dev/null 2>&1; then
+    listeners="$(lsof -nP -iTCP:5173 -sTCP:LISTEN 2>/dev/null || true)"
+  fi
+  if [[ -n "$listeners" ]]; then
+    echo "ERROR: el puerto 5173 ya está en uso; libera el dev server antes de medir." >&2
+    printf '%s\n' "$listeners" >&2
+    return 1
+  fi
+  return 0
+}
+
+check_target_syncify_conflict() {
+  local line pid cmdline exe_path matches=""
+  if ! command -v pgrep >/dev/null 2>&1; then
+    return 0
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    pid="${line%% *}"
+    cmdline="${line#* }"
+    if [[ "$pid" == "$$" || "$pid" == "$PPID" ]]; then
+      continue
+    fi
+    exe_path=""
+    if [[ -r "/proc/$pid/exe" ]]; then
+      exe_path="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+    fi
+    if [[ "$cmdline" == *"$TARGET_DIR/"*syncify-tauri* ]] \
+      || [[ "$cmdline" == *"$CANON_TARGET_DIR/"*syncify-tauri* ]] \
+      || [[ -n "$exe_path" && "$exe_path" == "$CANON_TARGET_DIR/"* ]]; then
+      matches+="${line}"$'\n'
+    fi
+  done < <(pgrep -af 'syncify-tauri' 2>/dev/null || true)
+
+  if [[ -n "$matches" ]]; then
+    echo "ERROR: hay una instancia de syncify-tauri usando el mismo target ($TARGET_DIR); ciérrala antes de medir." >&2
+    printf '%s' "$matches" >&2
+    return 1
+  fi
+  return 0
+}
+
+if ! check_port_5173_conflict; then
+  exit 1
+fi
+if ! check_target_syncify_conflict; then
   exit 1
 fi
 
@@ -43,7 +97,9 @@ echo "[nav-perf] etiqueta=$LABEL target=$TARGET_DIR perfil=$PROFILE_DIR"
 # `npm run dev` ya fuerza GDK_BACKEND=x11 y WEBKIT_DISABLE_DMABUF_RENDERER=1.
 # La app usa el perfil desechable vía XDG_DATA_HOME (Tauri resuelve
 # app_local_data_dir con XDG, y el storage del webview también).
-env -u VITE_NAVPERF \
+# `setsid` coloca el árbol de dev server en su propia sesión/grupo de procesos
+# para que `cleanup` solo termine sus propios hijos.
+setsid env -u VITE_NAVPERF \
   VITE_NAVPERF=1 \
   VITE_NAVPERF_COLLECT="$RESULT_FILE" \
   CARGO_TARGET_DIR="$TARGET_DIR" \
@@ -53,11 +109,20 @@ env -u VITE_NAVPERF \
 APP_PID=$!
 
 cleanup() {
-  # tauri dev queda como proceso padre: matar el grupo completo.
-  kill -- -"$APP_PID" 2>/dev/null || true
-  sleep 1
-  pkill -f 'syncify-tauri' 2>/dev/null || true
-  pkill -f 'vite' 2>/dev/null || true
+  if [[ -z "${APP_PID:-}" ]]; then
+    return 0
+  fi
+  # APP_PID lidera su propio grupo de procesos (setsid): matar solo ese grupo.
+  kill -TERM -- -"$APP_PID" 2>/dev/null || true
+  local waited=0
+  while kill -0 -- -"$APP_PID" 2>/dev/null && [[ "$waited" -lt 20 ]]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 -- -"$APP_PID" 2>/dev/null; then
+    kill -KILL -- -"$APP_PID" 2>/dev/null || true
+  fi
+  wait "$APP_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 
