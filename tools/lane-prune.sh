@@ -42,27 +42,134 @@ main_worktree="$(git worktree list --porcelain | sed -n 's/^worktree //p' | head
 main_worktree="$(cd "$main_worktree" && pwd -P)"
 current="$(pwd -P)"
 
+cache_root="$HOME/.cache"
+if [ -d "$cache_root" ]; then
+    cache_root="$(cd "$cache_root" && pwd -P)"
+fi
+
 prune_paths=()
+prune_branches=()
 prune_targets=()
 dirty_paths=()
+stale_paths=()
+retained_paths=()
+retained_branches=()
+retained_targets=()
 unmerged=0
 
-target_for() {
-    local path="$1" branch="$2" base issue candidate
+canonical_dir() {
+    local dir="$1"
+    [ -d "$dir" ] || return 1
+    (cd "$dir" && pwd -P)
+}
+
+add_retained_target() {
+    local candidate="$1" canon existing
+    canon="$(canonical_dir "$candidate" 2>/dev/null || true)"
+    [ -n "$canon" ] || return 0
+    for existing in ${retained_targets[@]+"${retained_targets[@]}"}; do
+        if [ "$existing" = "$canon" ]; then
+            return 0
+        fi
+    done
+    retained_targets+=("$canon")
+}
+
+is_retained_target() {
+    local candidate="$1" canon existing
+    canon="$(canonical_dir "$candidate" 2>/dev/null || true)"
+    [ -n "$canon" ] || return 1
+    for existing in ${retained_targets[@]+"${retained_targets[@]}"}; do
+        if [ "$existing" = "$canon" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+register_retained_targets_for() {
+    local path="$1" branch="$2" base issue candidate nullglob_was_set=0
     base="$HOME/.cache/syncify-target-$(basename "$path")"
     if [ -d "$base" ]; then
-        printf '%s\n' "$base"
+        add_retained_target "$base"
         return 0
     fi
     branch="${branch#refs/heads/}"
     issue="$(printf '%s' "$branch" | grep -oE '[0-9]{1,4}' | head -n 1 || true)"
     if [ -n "$issue" ]; then
-        for candidate in "$HOME/.cache/syncify-target-$issue" "$HOME/.cache/syncify-target-$issue"*; do
-            if [ -d "$candidate" ]; then
-                printf '%s\n' "$candidate"
-                return 0
+        if shopt -q nullglob; then
+            nullglob_was_set=1
+        else
+            shopt -s nullglob
+        fi
+        for candidate in \
+            "$HOME/.cache/syncify-target-$issue" \
+            "$HOME/.cache/syncify-target-$issue"-* \
+            "$HOME/.cache/syncify-target-$issue"_*; do
+            [ -d "$candidate" ] || continue
+            add_retained_target "$candidate"
+        done
+        if [ "$nullglob_was_set" -eq 0 ]; then
+            shopt -u nullglob
+        fi
+    fi
+}
+
+target_for() {
+    local path="$1" branch="$2" base issue candidate canon existing already
+    local nullglob_was_set=0
+    local -a matches=()
+
+    # 1. Convención exacta de tools/lane-setup.sh: syncify-target-$(basename "$lane")
+    base="$HOME/.cache/syncify-target-$(basename "$path")"
+    if [ -d "$base" ]; then
+        canon="$(canonical_dir "$base")"
+        if is_retained_target "$canon"; then
+            return 0
+        fi
+        printf '%s\n' "$canon"
+        return 0
+    fi
+
+    # 2. Fallback numérico acotado por delimitador (- o _), sin ambigüedad ni colisión.
+    branch="${branch#refs/heads/}"
+    issue="$(printf '%s' "$branch" | grep -oE '[0-9]{1,4}' | head -n 1 || true)"
+    if [ -n "$issue" ]; then
+        if shopt -q nullglob; then
+            nullglob_was_set=1
+        else
+            shopt -s nullglob
+        fi
+        for candidate in \
+            "$HOME/.cache/syncify-target-$issue" \
+            "$HOME/.cache/syncify-target-$issue"-* \
+            "$HOME/.cache/syncify-target-$issue"_*; do
+            [ -d "$candidate" ] || continue
+            canon="$(canonical_dir "$candidate")"
+            if is_retained_target "$canon"; then
+                continue
+            fi
+            already=0
+            for existing in ${matches[@]+"${matches[@]}"}; do
+                if [ "$existing" = "$canon" ]; then
+                    already=1
+                    break
+                fi
+            done
+            if [ "$already" -eq 0 ]; then
+                matches+=("$canon")
             fi
         done
+        if [ "$nullglob_was_set" -eq 0 ]; then
+            shopt -u nullglob
+        fi
+        if [ "${#matches[@]}" -eq 1 ]; then
+            printf '%s\n' "${matches[0]}"
+            return 0
+        elif [ "${#matches[@]}" -gt 1 ]; then
+            echo "AVISO: múltiples targets candidatos para $path (issue $issue); se omite por ambigüedad." >&2
+            return 0
+        fi
     fi
     return 0
 }
@@ -83,20 +190,31 @@ has_unexpected_changes() {
 
 while IFS=$'\t' read -r path head branch; do
     [ -n "$path" ] || continue
+    if [ ! -d "$path" ]; then
+        stale_paths+=("$path")
+        echo "AVISO: worktree ausente en disco (obsoleto): $path" >&2
+        continue
+    fi
     path="$(cd "$path" && pwd -P)"
     if [ "$path" = "$main_worktree" ] || [ "$path" = "$current" ]; then
+        retained_paths+=("$path")
+        retained_branches+=("$branch")
         continue
     fi
     if ! git merge-base --is-ancestor "$head" origin/main 2>/dev/null; then
         unmerged=$((unmerged + 1))
+        retained_paths+=("$path")
+        retained_branches+=("$branch")
         continue
     fi
     if has_unexpected_changes "$path"; then
         dirty_paths+=("$path")
+        retained_paths+=("$path")
+        retained_branches+=("$branch")
         continue
     fi
     prune_paths+=("$path")
-    prune_targets+=("$(target_for "$path" "$branch")")
+    prune_branches+=("$branch")
 done < <(
     git worktree list --porcelain | awk '
         /^worktree / { path = substr($0, 10) }
@@ -106,6 +224,18 @@ done < <(
         END          { if (path != "") print path "\t" head "\t" branch }
     '
 )
+
+# Construye el conjunto de caches canónicos propiedad de cualquier worktree conservado
+# (checkout principal, directorio actual, sin fusionar y sucios) antes de mapear borrados.
+add_retained_target "$HOME/.cache/syncify-target-$(basename "$main_worktree")"
+add_retained_target "$HOME/.cache/syncify-target-$(basename "$current")"
+for index in "${!retained_paths[@]}"; do
+    register_retained_targets_for "${retained_paths[$index]}" "${retained_branches[$index]:-}"
+done
+
+for index in "${!prune_paths[@]}"; do
+    prune_targets+=("$(target_for "${prune_paths[$index]}" "${prune_branches[$index]:-}")")
+done
 
 echo "Fusionados en origin/main y limpios: ${#prune_paths[@]}"
 for index in "${!prune_paths[@]}"; do
@@ -124,6 +254,12 @@ if [ "${#dirty_paths[@]}" -gt 0 ]; then
     printf '  %s\n' "${dirty_paths[@]}"
 fi
 
+if [ "${#stale_paths[@]}" -gt 0 ]; then
+    echo
+    echo "Worktrees obsoletos ausentes en disco: ${#stale_paths[@]}"
+    printf '  %s\n' "${stale_paths[@]}"
+fi
+
 echo
 echo "Sin fusionar (se conservan): $unmerged"
 
@@ -132,7 +268,7 @@ if [ "$apply" -eq 0 ]; then
     exit 0
 fi
 
-if [ "${#prune_paths[@]}" -eq 0 ]; then
+if [ "${#prune_paths[@]}" -eq 0 ] && [ "${#stale_paths[@]}" -eq 0 ]; then
     echo "No hay nada que podar."
     exit 0
 fi
@@ -154,15 +290,19 @@ for index in "${!prune_paths[@]}"; do
     echo "==> git worktree remove $path"
     git worktree remove --force "$path"
     if [ -n "$target" ] && [ -d "$target" ]; then
-        case "$target" in
-            "$HOME"/.cache/syncify-target*)
-                echo "==> rm -rf $target"
-                rm -rf -- "$target"
-                ;;
-            *)
-                echo "AVISO: no borro un target fuera de ~/.cache/syncify-target*: $target" >&2
-                ;;
-        esac
+        if is_retained_target "$target"; then
+            echo "AVISO: no borro un target propiedad de un worktree conservado: $target" >&2
+        else
+            case "$target" in
+                "$cache_root"/syncify-target* | "$HOME"/.cache/syncify-target*)
+                    echo "==> rm -rf $target"
+                    rm -rf -- "$target"
+                    ;;
+                *)
+                    echo "AVISO: no borro un target fuera de ~/.cache/syncify-target*: $target" >&2
+                    ;;
+            esac
+        fi
     fi
 done
 
